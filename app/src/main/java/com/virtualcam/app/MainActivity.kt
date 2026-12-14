@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
@@ -26,7 +27,6 @@ import android.view.View
 import android.widget.Toast
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
@@ -44,7 +44,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adapter: AppAdapter
     private var exoPlayer: ExoPlayer? = null
     private var allApps: List<TargetAppItem> = emptyList()
-    private var hasRootAccess = false
 
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
@@ -80,7 +79,9 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             closeRealCamera()
             controller.saveCustomMedia(uri, mediaType)
+            controller.setVirtualCamOn(true)
             renderLivePreview(uri, mediaType)
+            refreshTurnOnButton()
             if (FloatingCameraService.isRunning) {
                 startService(Intent(this@MainActivity, FloatingCameraService::class.java))
             }
@@ -97,8 +98,8 @@ class MainActivity : AppCompatActivity() {
         setupControls()
         setupRealCameraTextureListener()
         restoreSavedMediaOrDefaultRealCam()
+        refreshTurnOnButton()
         loadApps()
-        refreshPrivilegeStatus()
 
         controller.startCameraAvailabilityMonitor { cameraId, available ->
             binding.tvCameraStatus.text = if (available) {
@@ -109,16 +110,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshPrivilegeStatus() {
-        lifecycleScope.launch {
-            hasRootAccess = controller.checkRootAccess()
-            val xposedActive = controller.isXposedActive()
-            binding.tvPrivilegeStatus.text = when {
-                hasRootAccess && xposedActive -> "Root + LSPosed · 1080p 60 FPS Hook Active"
-                hasRootAccess -> "Root Ready · Default Real Cam + 60 FPS Media"
-                xposedActive -> "Non-Root (LSPatch Active) · Full-Color 60 FPS Ready"
-                else -> "Non-Root Ready · Real Cam, Web Cam (No Root), Float & LSPatch"
+    private fun refreshTurnOnButton() {
+        val isOn = controller.isVirtualCamOn()
+        val mediaType = controller.getCustomMediaType()
+        if (isOn) {
+            binding.btnTurnOn.text = "Turn Off"
+            binding.btnTurnOn.setBackgroundColor(Color.parseColor("#DC2626"))
+            binding.tvVirtualStatus.text = when (mediaType) {
+                FeedMediaType.PHOTO -> "VirtualCam ON · Photo Feed 1472×3264 @ 60 FPS"
+                FeedMediaType.VIDEO -> "VirtualCam ON · Video Loop 1472×3264 @ 60 FPS"
+                FeedMediaType.NONE -> "VirtualCam ON · Real Camera 1472×3264 @ 60 FPS"
             }
+            binding.tvVirtualStatus.setTextColor(Color.parseColor("#16A34A"))
+        } else {
+            binding.btnTurnOn.text = "Turn On"
+            binding.btnTurnOn.setBackgroundColor(Color.parseColor("#16A34A"))
+            binding.tvVirtualStatus.text = "VirtualCam OFF · Tap Turn On anytime"
+            binding.tvVirtualStatus.setTextColor(Color.parseColor("#64748B"))
         }
     }
 
@@ -179,7 +187,7 @@ class MainActivity : AppCompatActivity() {
                     binding.tvRealCameraPreview.height
                 )
                 binding.tvFeedCaption.text =
-                    "Real Camera Active · ${previewSize.width}x${previewSize.height} @ $activeCameraFpsText"
+                    "Real Camera Active · ${previewSize.width}×${previewSize.height} @ $activeCameraFpsText"
             }
 
             manager.openCamera(
@@ -321,82 +329,19 @@ class MainActivity : AppCompatActivity() {
         cameraHandler = null
     }
 
-    private fun showNonRootGuideDialog(packageNames: List<String>) {
-        val primaryPkg = packageNames.firstOrNull() ?: return
-        AlertDialog.Builder(this)
-            .setTitle("Non-Root Camera Modes")
-            .setMessage(
-                "No root needed! Choose how you want to use your feed:\n\n" +
-                    "1. Web Cam (No Root): Tap 'Open Web Cam' for webcamtests.com, web video calls, and sites at full real resolution & 60 FPS.\n" +
-                    "2. Other Apps (Open Camera, WhatsApp, etc.): Patch the target app once in LSPatch with VirtualCam embedded so it switches automatically without root.\n" +
-                    "3. System Camera Picker: Apps that use Android's camera picker let you choose VirtualCam directly."
-            )
-            .setPositiveButton("Open Web Cam") { _, _ ->
-                closeRealCamera()
-                startActivity(Intent(this, WebCamActivity::class.java))
-            }
-            .setNeutralButton("App Info") { _, _ ->
-                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                    data = Uri.parse("package:$primaryPkg")
-                }
-                startActivity(intent)
-            }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
     private fun setupRecyclerView() {
         adapter = AppAdapter(
             items = emptyList(),
-            onToggleSelected = { app, selected ->
-                if (selected) controller.grantProviderAccess(app.packageName)
-                val allSelected = allApps.filter { it.isSelected }.map { it.packageName }.toSet()
-                controller.saveSelectedPackages(allSelected)
-                updateSelectedSummary()
-            },
-            onToggleKillCamera = { app, killed ->
-                lifecycleScope.launch {
-                    val result = if (killed) {
-                        controller.killCameraForPackage(app.packageName)
-                    } else {
-                        controller.restoreCameraForPackage(app.packageName)
-                    }
-                    if (killed && !result.enforcedByRoot && !controller.isXposedActive()) {
-                        showNonRootGuideDialog(listOf(app.packageName))
-                    } else {
-                        Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_SHORT).show()
-                    }
-                    updateSelectedSummary()
-                }
-            },
             onLaunchApp = { app ->
                 closeRealCamera()
-                controller.grantProviderAccess(app.packageName)
-                if (app.isCameraKilled) {
-                    lifecycleScope.launch {
-                        controller.killCameraForPackage(app.packageName)
-                        val launch = packageManager.getLaunchIntentForPackage(app.packageName)
-                        if (launch != null) {
-                            startActivity(launch)
-                        } else {
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Cannot launch ${app.packageName}",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
+                val launch = packageManager.getLaunchIntentForPackage(app.packageName)
+                if (launch != null) {
+                    startActivity(launch)
                 } else {
-                    val launch = packageManager.getLaunchIntentForPackage(app.packageName)
-                    if (launch != null) {
-                        startActivity(launch)
-                    } else {
-                        Toast.makeText(this, "Cannot launch ${app.packageName}", Toast.LENGTH_SHORT).show()
-                    }
+                    Toast.makeText(this, "Cannot open ${app.label}", Toast.LENGTH_SHORT).show()
                 }
             }
         )
-
         binding.rvApps.layoutManager = LinearLayoutManager(this)
         binding.rvApps.adapter = adapter
     }
@@ -405,7 +350,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnUseRealCam.setOnClickListener {
             controller.clearCustomMedia()
             showRealCameraMode()
-            Toast.makeText(this, "Switched to Real Camera (default)", Toast.LENGTH_SHORT).show()
+            refreshTurnOnButton()
+            Toast.makeText(this, "Real Camera Active", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnFlipCamera.setOnClickListener {
@@ -425,6 +371,34 @@ class MainActivity : AppCompatActivity() {
             pickVisualMedia.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
             )
+        }
+
+        binding.btnTurnOn.setOnClickListener {
+            val nextOn = !controller.isVirtualCamOn()
+            controller.setVirtualCamOn(nextOn)
+            refreshTurnOnButton()
+
+            if (nextOn) {
+                if (controller.getCustomMediaType() != FeedMediaType.NONE && Settings.canDrawOverlays(this)) {
+                    startForegroundService(Intent(this, FloatingCameraService::class.java))
+                    binding.btnFloatOverlay.text = "Stop Float"
+                }
+                Toast.makeText(
+                    this,
+                    "VirtualCam Turned ON (1472×3264 @ 60 FPS)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                if (FloatingCameraService.isRunning) {
+                    startService(
+                        Intent(this, FloatingCameraService::class.java).apply {
+                            action = FloatingCameraService.ACTION_STOP
+                        }
+                    )
+                    binding.btnFloatOverlay.text = "Float"
+                }
+                Toast.makeText(this, "VirtualCam Turned OFF", Toast.LENGTH_SHORT).show()
+            }
         }
 
         binding.btnWebCam.setOnClickListener {
@@ -458,42 +432,10 @@ class MainActivity : AppCompatActivity() {
                         action = FloatingCameraService.ACTION_STOP
                     }
                 )
-                binding.btnFloatOverlay.text = "Float Feed"
+                binding.btnFloatOverlay.text = "Float"
             } else {
                 startForegroundService(Intent(this, FloatingCameraService::class.java))
                 binding.btnFloatOverlay.text = "Stop Float"
-            }
-        }
-
-        binding.btnKillSelectedApps.setOnClickListener {
-            val targets = allApps.filter { it.isSelected }
-            if (targets.isEmpty()) {
-                Toast.makeText(this, "Select an app or use Web Cam (No Root)", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            lifecycleScope.launch {
-                var anyRootEnforced = false
-                targets.forEach { app ->
-                    app.isCameraKilled = true
-                    val res = controller.killCameraForPackage(app.packageName)
-                    if (res.enforcedByRoot) anyRootEnforced = true
-                }
-                adapter.updateData(allApps)
-                updateSelectedSummary()
-                if (!anyRootEnforced && !controller.isXposedActive()) {
-                    showNonRootGuideDialog(targets.map { it.packageName })
-                } else {
-                    val hasMedia = controller.getCustomMediaType() != FeedMediaType.NONE
-                    Toast.makeText(
-                        this@MainActivity,
-                        if (hasMedia) {
-                            "OBS Virtual Feed (60 FPS) armed for ${targets.size} app(s)"
-                        } else {
-                            "Blocked camera on ${targets.size} selected app(s)"
-                        },
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
             }
         }
     }
@@ -532,7 +474,7 @@ class MainActivity : AppCompatActivity() {
             binding.ivPhotoPreview.visibility = View.VISIBLE
             binding.ivPhotoPreview.scaleX = mirrorScale
             binding.ivPhotoPreview.setImageURI(uri)
-            binding.tvFeedCaption.text = "Virtual Photo Feed · 1472×3264 60 FPS Output"
+            binding.tvFeedCaption.text = "Virtual Photo Feed · 1472×3264 60 FPS"
         } else if (type == FeedMediaType.VIDEO) {
             binding.ivPhotoPreview.visibility = View.GONE
             binding.playerViewPreview.visibility = View.VISIBLE
@@ -553,14 +495,6 @@ class MainActivity : AppCompatActivity() {
     private fun loadApps() {
         allApps = controller.loadLaunchableApps()
         adapter.updateData(allApps)
-        updateSelectedSummary()
-    }
-
-    private fun updateSelectedSummary() {
-        val selectedCount = allApps.count { it.isSelected }
-        val obsCount = allApps.count { it.isCameraKilled }
-        binding.tvSelectionSummary.text =
-            "$selectedCount selected · $obsCount OBS replaced"
     }
 
     private fun releasePlayer() {
@@ -571,6 +505,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         restoreSavedMediaOrDefaultRealCam()
+        refreshTurnOnButton()
     }
 
     override fun onPause() {

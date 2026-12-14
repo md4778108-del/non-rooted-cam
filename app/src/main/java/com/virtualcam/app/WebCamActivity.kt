@@ -52,6 +52,7 @@ class WebCamActivity : AppCompatActivity() {
         val type = if (mime.startsWith("video/")) FeedMediaType.VIDEO else FeedMediaType.PHOTO
         lifecycleScope.launch {
             controller.saveCustomMedia(uri, type)
+            controller.setVirtualCamOn(true)
             updateModeCaption()
             binding.webView.reload()
         }
@@ -82,7 +83,9 @@ class WebCamActivity : AppCompatActivity() {
                         this@WebCamActivity,
                         Manifest.permission.CAMERA
                     ) == PackageManager.PERMISSION_GRANTED
-                    if (controller.getCustomMediaType() != FeedMediaType.NONE || hasCam) {
+                    val usingCustomFeed = controller.isVirtualCamOn() &&
+                        controller.getCustomMediaType() != FeedMediaType.NONE
+                    if (usingCustomFeed || hasCam) {
                         request.grant(request.resources)
                     } else {
                         pendingPermissionRequest = request
@@ -157,27 +160,36 @@ class WebCamActivity : AppCompatActivity() {
             pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
         }
 
+        binding.btnWebTurnOn.setOnClickListener {
+            controller.setVirtualCamOn(!controller.isVirtualCamOn())
+            updateModeCaption()
+            binding.webView.reload()
+        }
+
         val initialUrl = "https://webcamtests.com/"
         binding.etUrl.setText(initialUrl)
         binding.webView.loadUrl(initialUrl)
     }
 
     private fun updateModeCaption() {
+        val isOn = controller.isVirtualCamOn()
         val type = controller.getCustomMediaType()
-        binding.tvWebCamMode.text = when (type) {
-            FeedMediaType.NONE -> "Real Camera Active · 1472×3264 @ 60 FPS"
-            FeedMediaType.PHOTO -> "Virtual Photo Feed · 1472×3264 @ 60 FPS"
-            FeedMediaType.VIDEO -> "Virtual Video Feed · 1472×3264 @ 60 FPS"
+        binding.btnWebTurnOn.text = if (isOn) "Turn Off" else "Turn On"
+        binding.tvWebCamMode.text = when {
+            !isOn || type == FeedMediaType.NONE -> "Real Camera Active · 1472×3264 @ 60 FPS"
+            type == FeedMediaType.PHOTO -> "VirtualCam ON (Photo) · 1472×3264 @ 60 FPS"
+            else -> "VirtualCam ON (Video) · 1472×3264 @ 60 FPS"
         }
     }
 
     private fun injectCameraBridge(view: WebView) {
+        val isOn = controller.isVirtualCamOn()
         val type = controller.getCustomMediaType()
         val mirror = controller.isMirrorFeed()
-        val modeName = when (type) {
-            FeedMediaType.NONE -> "REAL"
-            FeedMediaType.VIDEO -> "VIDEO"
-            FeedMediaType.PHOTO -> "PHOTO"
+        val modeName = when {
+            !isOn || type == FeedMediaType.NONE -> "REAL"
+            type == FeedMediaType.VIDEO -> "VIDEO"
+            else -> "PHOTO"
         }
         val js = buildString {
             append("(function(){")

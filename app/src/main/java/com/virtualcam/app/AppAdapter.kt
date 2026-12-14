@@ -7,8 +7,6 @@ import com.virtualcam.app.databinding.ItemTargetAppBinding
 
 class AppAdapter(
     private var items: List<TargetAppItem>,
-    private val onToggleSelected: (TargetAppItem, Boolean) -> Unit,
-    private val onToggleKillCamera: (TargetAppItem, Boolean) -> Unit,
     private val onLaunchApp: (TargetAppItem) -> Unit
 ) : RecyclerView.Adapter<AppAdapter.ViewHolder>() {
 
@@ -27,27 +25,7 @@ class AppAdapter(
         with(holder.binding) {
             tvAppName.text = item.label
             tvPackageName.text = item.packageName
-
-            cbSelectApp.setOnCheckedChangeListener(null)
-            cbSelectApp.isChecked = item.isSelected
-            cbSelectApp.setOnCheckedChangeListener { _, isChecked ->
-                item.isSelected = isChecked
-                onToggleSelected(item, isChecked)
-            }
-
-            switchKillCamera.setOnCheckedChangeListener(null)
-            switchKillCamera.isChecked = item.isCameraKilled
-            switchKillCamera.text = if (item.isCameraKilled) "OBS On" else "Real Cam"
-            switchKillCamera.setOnCheckedChangeListener { _, isChecked ->
-                item.isCameraKilled = isChecked
-                if (isChecked) item.isSelected = true
-                switchKillCamera.text = if (isChecked) "OBS On" else "Real Cam"
-                onToggleKillCamera(item, isChecked)
-            }
-
-            btnLaunchApp.setOnClickListener {
-                onLaunchApp(item)
-            }
+            btnLaunchApp.setOnClickListener { onLaunchApp(item) }
         }
     }
 

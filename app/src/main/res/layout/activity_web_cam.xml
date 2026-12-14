@@ -49,32 +49,43 @@
         android:paddingBottom="6dp">
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnModeReal"
-            style="?attr/materialButtonOutlinedStyle"
+            android:id="@+id/btnWebTurnOn"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginEnd="4dp"
             android:layout_weight="1"
-            android:text="Real Cam"
+            android:backgroundTint="#16A34A"
+            android:text="Turn On"
+            android:textColor="#FFFFFF"
             android:textSize="12sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnModeReal"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="3dp"
+            android:layout_weight="1"
+            android:text="Real Cam"
+            android:textSize="11sp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnModePhoto"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="4dp"
-            android:layout_weight="1"
+            android:layout_marginHorizontal="3dp"
+            android:layout_weight="0.9"
             android:text="Photo"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnModeVideo"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="4dp"
-            android:layout_weight="1"
+            android:layout_weight="0.9"
             android:text="Video"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
     </LinearLayout>
 
     <TextView

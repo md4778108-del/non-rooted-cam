@@ -21,10 +21,10 @@ class VirtualCaptureActivity : AppCompatActivity() {
         val type = controller.getCustomMediaType()
         val mediaFile = controller.getMediaFile()
 
-        if (type == FeedMediaType.NONE || !mediaFile.exists()) {
+        if (!controller.isVirtualCamOn() || type == FeedMediaType.NONE || !mediaFile.exists()) {
             Toast.makeText(
                 this,
-                "Open VirtualCam and pick a Photo or Video first",
+                "Open VirtualCam, pick Photo/Video, and tap Turn On",
                 Toast.LENGTH_LONG
             ).show()
             setResult(Activity.RESULT_CANCELED)

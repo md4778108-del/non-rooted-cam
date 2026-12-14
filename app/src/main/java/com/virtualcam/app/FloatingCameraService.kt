@@ -24,7 +24,6 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
-import java.io.File
 
 class FloatingCameraService : Service() {
 
@@ -64,7 +63,7 @@ class FloatingCameraService : Service() {
 
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("VirtualCam Live Overlay")
-            .setContentText("Displaying custom photo/video feed")
+            .setContentText("Displaying live photo/video feed")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .build()
 
@@ -88,8 +87,8 @@ class FloatingCameraService : Service() {
             elevation = 12f
         }
 
-        val mediaFile = File(filesDir, "virtualcam_feed.bin")
         val controller = VirtualCamController(this)
+        val mediaFile = controller.getMediaFile()
         val mediaType = controller.getCustomMediaType()
         val mirrorScale = if (controller.isMirrorFeed()) -1f else 1f
 

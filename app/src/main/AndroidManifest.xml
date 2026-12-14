@@ -23,26 +23,6 @@
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.Material3.DayNight.NoActionBar">
 
-        <!-- Optional LSPosed / LSPatch (rootless) Xposed module declarations -->
-        <meta-data
-            android:name="xposedmodule"
-            android:value="true" />
-        <meta-data
-            android:name="xposeddescription"
-            android:value="Kill camera access or inject custom photo/video feed into selected apps" />
-        <meta-data
-            android:name="xposedminversion"
-            android:value="93" />
-        <meta-data
-            android:name="xposedscope"
-            android:resource="@array/xposed_scope" />
-
-        <provider
-            android:name=".VirtualCamProvider"
-            android:authorities="com.virtualcam.app.provider"
-            android:exported="true"
-            android:grantUriPermissions="true" />
-
         <service
             android:name=".FloatingCameraService"
             android:exported="false"

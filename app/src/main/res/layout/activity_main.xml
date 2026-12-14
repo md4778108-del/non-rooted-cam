@@ -9,7 +9,7 @@
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="VirtualCam Control"
+        android:text="VirtualCam"
         android:textSize="22sp"
         android:textStyle="bold" />
 
@@ -17,17 +17,18 @@
         android:id="@+id/tvCameraStatus"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="2dp"
         android:text="Camera monitor ready"
-        android:textSize="13sp" />
+        android:textSize="12sp" />
 
     <TextView
-        android:id="@+id/tvPrivilegeStatus"
+        android:id="@+id/tvVirtualStatus"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
-        android:text="Non-Root Ready · Real Cam, Web Cam, Float &amp; LSPatch"
-        android:textSize="12sp"
+        android:text="VirtualCam OFF · Tap Turn On anytime"
+        android:textColor="#64748B"
+        android:textSize="13sp"
         android:textStyle="bold" />
 
     <FrameLayout
@@ -120,7 +121,7 @@
         android:id="@+id/switchMirror"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="2dp"
         android:text="Mirror camera feed" />
 
     <LinearLayout
@@ -131,10 +132,22 @@
         android:orientation="horizontal">
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnWebCam"
+            android:id="@+id/btnTurnOn"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginEnd="4dp"
+            android:layout_weight="1.2"
+            android:backgroundTint="#16A34A"
+            android:text="Turn On"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnWebCam"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="4dp"
             android:layout_weight="1.1"
             android:text="Web Cam"
             android:textSize="12sp" />
@@ -144,36 +157,25 @@
             style="?attr/materialButtonOutlinedStyle"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="4dp"
-            android:layout_weight="0.9"
-            android:text="Float"
-            android:textSize="12sp" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnKillSelectedApps"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
             android:layout_marginStart="4dp"
-            android:layout_weight="1.1"
-            android:backgroundTint="#DC2626"
-            android:text="OBS Feed"
-            android:textColor="#FFFFFF"
+            android:layout_weight="0.8"
+            android:text="Float"
             android:textSize="12sp" />
     </LinearLayout>
 
     <TextView
-        android:id="@+id/tvSelectionSummary"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="0 selected · 0 OBS replaced"
-        android:textSize="13sp" />
+        android:layout_marginTop="10dp"
+        android:text="Quick Launch Apps"
+        android:textSize="13sp"
+        android:textStyle="bold" />
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/rvApps"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:layout_weight="1" />
 
 </LinearLayout>
