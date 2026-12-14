@@ -11,7 +11,6 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import java.io.ByteArrayOutputStream
 
 class VirtualCaptureActivity : AppCompatActivity() {
 
@@ -55,7 +54,7 @@ class VirtualCaptureActivity : AppCompatActivity() {
             return
         }
 
-        var bmp = if (type == FeedMediaType.VIDEO) {
+        val sourceBmp = if (type == FeedMediaType.VIDEO) {
             runCatching {
                 val r = MediaMetadataRetriever()
                 r.setDataSource(mediaFile.absolutePath)
@@ -70,34 +69,41 @@ class VirtualCaptureActivity : AppCompatActivity() {
             )
         }
 
-        if (bmp == null) {
+        if (sourceBmp == null) {
             setResult(Activity.RESULT_CANCELED)
             finish()
             return
         }
 
-        if (controller.isMirrorFeed()) {
-            val m = Matrix().apply { postScale(-1f, 1f, bmp.width / 2f, bmp.height / 2f) }
-            val mirrored = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
-            bmp.recycle()
-            bmp = mirrored
+        val finalBmp = if (controller.isMirrorFeed()) {
+            val m = Matrix().apply { postScale(-1f, 1f, sourceBmp.width / 2f, sourceBmp.height / 2f) }
+            val mirrored = Bitmap.createBitmap(sourceBmp, 0, 0, sourceBmp.width, sourceBmp.height, m, true)
+            sourceBmp.recycle()
+            mirrored
+        } else {
+            sourceBmp
         }
 
         if (outputUri != null) {
             val ok = runCatching {
                 contentResolver.openOutputStream(outputUri)?.use { out ->
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                    finalBmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
                 }
                 true
             }.getOrDefault(false)
-            bmp.recycle()
+            finalBmp.recycle()
             setResult(if (ok) Activity.RESULT_OK else Activity.RESULT_CANCELED)
             finish()
             return
         }
 
-        val thumb = Bitmap.createScaledBitmap(bmp, minOf(512, bmp.width), minOf(512, bmp.height), true)
-        bmp.recycle()
+        val thumb = Bitmap.createScaledBitmap(
+            finalBmp,
+            minOf(512, finalBmp.width),
+            minOf(512, finalBmp.height),
+            true
+        )
+        finalBmp.recycle()
         val dataIntent = Intent().putExtra("data", thumb)
         setResult(Activity.RESULT_OK, dataIntent)
         finish()
