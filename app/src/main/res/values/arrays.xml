@@ -2,6 +2,7 @@
 <resources>
     <string-array name="xposed_scope">
         <item>net.sourceforge.opencamera</item>
+        <item>com.android.chrome</item>
         <item>com.whatsapp</item>
         <item>com.instagram.android</item>
         <item>us.zoom.videomeetings</item>

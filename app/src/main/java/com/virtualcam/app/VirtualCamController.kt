@@ -59,13 +59,29 @@ class VirtualCamController(private val context: Context) {
      */
     fun isXposedActive(): Boolean = false
 
+    private val suCandidates = listOf(
+        "su",
+        "/debug_ramdisk/su",
+        "/sbin/su",
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/su/bin/su"
+    )
+
     suspend fun checkRootAccess(): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val process = Runtime.getRuntime().exec(arrayOf("su", "-c", "id"))
-            val output = process.inputStream.bufferedReader().readText()
-            val exitCode = process.waitFor()
-            exitCode == 0 && output.contains("uid=0")
-        }.getOrDefault(false)
+        suCandidates.any { suBin ->
+            runCatching {
+                val process = ProcessBuilder(suBin)
+                    .redirectErrorStream(true)
+                    .start()
+                process.outputStream.bufferedWriter().use { writer ->
+                    writer.write("id\nexit\n")
+                    writer.flush()
+                }
+                val output = process.inputStream.bufferedReader().readText()
+                process.waitFor() == 0 && output.contains("uid=0")
+            }.getOrDefault(false)
+        }
     }
 
     fun getSelectedPackages(): MutableSet<String> =
@@ -166,7 +182,7 @@ class VirtualCamController(private val context: Context) {
 
     /**
      * Enforces camera kill for another app via Root (pm revoke + appops ignore + am force-stop)
-     * and writes state to SHARED_STATE_FILE so CameraHookEntry blocks openCamera() in LSPosed.
+     * and writes state to ContentProvider/SHARED_STATE_FILE so CameraHookEntry blocks openCamera() in LSPosed.
      */
     suspend fun killCameraForPackage(packageName: String): EnforcementResult = withContext(Dispatchers.IO) {
         setCameraKilled(packageName, true)
@@ -178,15 +194,18 @@ class VirtualCamController(private val context: Context) {
             append("am force-stop $packageName")
         }
         val rootOk = runRootCommand(cmd)
-        if (rootOk) {
-            EnforcementResult(
+        when {
+            rootOk -> EnforcementResult(
                 enforcedByRoot = true,
                 message = "Camera revoked and process stopped for $packageName"
             )
-        } else {
-            EnforcementResult(
+            isXposedActive() -> EnforcementResult(
                 enforcedByRoot = false,
-                message = "Root (su) denied for $packageName. Enable Root in emulator/device settings or enable VirtualCam in LSPosed."
+                message = "Camera killed via LSPosed hook for $packageName (reopen app if running)"
+            )
+            else -> EnforcementResult(
+                enforcedByRoot = false,
+                message = "Root (su) denied for $packageName. Add VirtualCam to Kitsune Mask SuList/Superuser or use Non-Root options."
             )
         }
     }
@@ -210,10 +229,22 @@ class VirtualCamController(private val context: Context) {
         )
     }
 
-    private fun runRootCommand(command: String): Boolean = runCatching {
-        val process = Runtime.getRuntime().exec(arrayOf("su", "-c", command))
-        process.waitFor() == 0
-    }.getOrDefault(false)
+    private fun runRootCommand(command: String): Boolean {
+        for (suBin in suCandidates) {
+            val ok = runCatching {
+                val process = ProcessBuilder(suBin)
+                    .redirectErrorStream(true)
+                    .start()
+                process.outputStream.bufferedWriter().use { writer ->
+                    writer.write("$command\nexit\n")
+                    writer.flush()
+                }
+                process.waitFor() == 0
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
+    }
 
     private fun syncSharedStateFileAsync() {
         Thread { syncSharedStateFile() }.start()

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
@@ -12,6 +13,8 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.media.Image
+import android.media.ImageWriter
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
@@ -412,15 +415,67 @@ class CameraHookEntry : IXposedHookLoadPackage {
         } else {
             val thread = Thread {
                 val bitmap = loadPhotoBitmap(appContext, state) ?: return@Thread
-                while (!stopped.get() && surface.isValid) {
-                    val ok = runCatching {
-                        val canvas: Canvas = surface.lockCanvas(null)
-                        drawBitmapCenterCrop(canvas, bitmap, state.mirrorFeed)
-                        surface.unlockCanvasAndPost(canvas)
-                        true
-                    }.getOrDefault(false)
-                    if (!ok) break
-                    runCatching { Thread.sleep(33) }
+                var useImageWriter = false
+
+                // Probe whether this Surface accepts Canvas (SurfaceView/TextureView) or requires ImageWriter (ImageReader YUV)
+                val firstCanvasOk = runCatching {
+                    val canvas: Canvas = surface.lockCanvas(null)
+                    drawBitmapCenterCrop(canvas, bitmap, state.mirrorFeed)
+                    surface.unlockCanvasAndPost(canvas)
+                    true
+                }.getOrDefault(false)
+
+                if (!firstCanvasOk) {
+                    useImageWriter = true
+                }
+
+                if (!useImageWriter) {
+                    while (!stopped.get() && surface.isValid) {
+                        val ok = runCatching {
+                            val canvas: Canvas = surface.lockCanvas(null)
+                            drawBitmapCenterCrop(canvas, bitmap, state.mirrorFeed)
+                            surface.unlockCanvasAndPost(canvas)
+                            true
+                        }.getOrDefault(false)
+                        if (!ok) break
+                        runCatching { Thread.sleep(33) }
+                    }
+                } else {
+                    val writer = runCatching { ImageWriter.newInstance(surface, 2) }.getOrNull()
+                    if (writer != null) {
+                        registerStopper(owner) {
+                            stopped.set(true)
+                            runCatching { writer.close() }
+                        }
+                        var cachedScaled: Bitmap? = null
+                        var cachedW = 0
+                        var cachedH = 0
+                        while (!stopped.get() && surface.isValid) {
+                            val pushed = runCatching {
+                                val img = writer.dequeueInputImage()
+                                if (img.format == ImageFormat.YUV_420_888) {
+                                    if (cachedScaled == null || cachedW != img.width || cachedH != img.height) {
+                                        cachedScaled?.recycle()
+                                        cachedScaled = createCroppedScaledBitmap(
+                                            bitmap,
+                                            img.width,
+                                            img.height,
+                                            state.mirrorFeed
+                                        )
+                                        cachedW = img.width
+                                        cachedH = img.height
+                                    }
+                                    cachedScaled?.let { writeBitmapToYuvImage(it, img) }
+                                }
+                                writer.queueInputImage(img)
+                                true
+                            }.getOrDefault(false)
+                            if (!pushed) break
+                            runCatching { Thread.sleep(66) }
+                        }
+                        cachedScaled?.recycle()
+                        runCatching { writer.close() }
+                    }
                 }
                 bitmap.recycle()
             }
@@ -429,6 +484,57 @@ class CameraHookEntry : IXposedHookLoadPackage {
                 thread.interrupt()
             }
             thread.start()
+        }
+    }
+
+    private fun createCroppedScaledBitmap(
+        src: Bitmap,
+        targetW: Int,
+        targetH: Int,
+        mirror: Boolean
+    ): Bitmap {
+        val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        drawBitmapCenterCrop(canvas, src, mirror)
+        return out
+    }
+
+    private fun writeBitmapToYuvImage(bitmap: Bitmap, image: Image) {
+        val w = image.width
+        val h = image.height
+        val argb = IntArray(w * h)
+        bitmap.getPixels(argb, 0, w, 0, 0, w, h)
+
+        val planes = image.planes
+        val yBuf = planes[0].buffer
+        val uBuf = planes[1].buffer
+        val vBuf = planes[2].buffer
+        val yRowStride = planes[0].rowStride
+        val yPixelStride = planes[0].pixelStride
+        val uRowStride = planes[1].rowStride
+        val uPixelStride = planes[1].pixelStride
+        val vRowStride = planes[2].rowStride
+        val vPixelStride = planes[2].pixelStride
+
+        for (j in 0 until h) {
+            for (i in 0 until w) {
+                val c = argb[j * w + i]
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+
+                val y = ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16
+                yBuf.put(j * yRowStride + i * yPixelStride, y.coerceIn(0, 255).toByte())
+
+                if ((j and 1) == 0 && (i and 1) == 0) {
+                    val u = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
+                    val v = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
+                    val uvRow = j / 2
+                    val uvCol = i / 2
+                    uBuf.put(uvRow * uRowStride + uvCol * uPixelStride, u.coerceIn(0, 255).toByte())
+                    vBuf.put(uvRow * vRowStride + uvCol * vPixelStride, v.coerceIn(0, 255).toByte())
+                }
+            }
         }
     }
 
