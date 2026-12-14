@@ -114,6 +114,11 @@ class VirtualCamController(private val context: Context) {
             }
             if (providerFile.exists() && providerFile.length() > 0) {
                 providerFile.copyTo(internalFile, overwrite = true)
+                @Suppress("DEPRECATION")
+                context.externalMediaDirs.firstOrNull()?.let { mediaDir ->
+                    if (!mediaDir.exists()) mediaDir.mkdirs()
+                    providerFile.copyTo(File(mediaDir, "virtualcam_feed.bin"), overwrite = true)
+                }
                 true
             } else {
                 false
@@ -139,6 +144,8 @@ class VirtualCamController(private val context: Context) {
         syncSharedStateFile()
         copied
     }
+
+    fun getMediaFile(): File = File(context.filesDir, "virtualcam_feed.bin")
 
     fun clearCustomMedia() {
         prefs.edit()
@@ -253,7 +260,7 @@ class VirtualCamController(private val context: Context) {
             )
             else -> EnforcementResult(
                 enforcedByRoot = false,
-                message = "Root (su) denied for $packageName. Add VirtualCam to Kitsune Mask SuList/Superuser or use Non-Root options."
+                message = "Non-Root Mode: Use Web Cam (No Root), Float Feed, or LSPatch for $packageName"
             )
         }
     }
@@ -272,7 +279,7 @@ class VirtualCamController(private val context: Context) {
             message = if (rootOk) {
                 "Restored camera access for $packageName"
             } else {
-                "Cleared kill state for $packageName"
+                "Cleared OBS/kill state for $packageName"
             }
         )
     }
@@ -298,17 +305,37 @@ class VirtualCamController(private val context: Context) {
         Thread { syncSharedStateFile() }.start()
     }
 
+    fun grantProviderAccess(packageName: String) {
+        val stateUri = Uri.parse("content://com.virtualcam.app.provider/state")
+        val mediaUri = Uri.parse("content://com.virtualcam.app.provider/media")
+        runCatching {
+            context.grantUriPermission(packageName, stateUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.grantUriPermission(packageName, mediaUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
     private fun syncSharedStateFile() {
         runCatching {
+            val selected = getSelectedPackages()
+            val killed = getKilledCameraPackages()
+            (selected + killed).forEach { grantProviderAccess(it) }
+
             val props = Properties()
-            props.setProperty("selected_packages", getSelectedPackages().joinToString(","))
-            props.setProperty("killed_packages", getKilledCameraPackages().joinToString(","))
+            props.setProperty("selected_packages", selected.joinToString(","))
+            props.setProperty("killed_packages", killed.joinToString(","))
             props.setProperty("media_path", prefs.getString(KEY_MEDIA_PATH, "") ?: "")
             props.setProperty("media_type", prefs.getString(KEY_MEDIA_TYPE, "NONE") ?: "NONE")
             props.setProperty("mirror_feed", isMirrorFeed().toString())
 
             val localProps = File(context.filesDir, "virtualcam_state.properties")
             localProps.outputStream().use { props.store(it, "VirtualCam State") }
+
+            @Suppress("DEPRECATION")
+            context.externalMediaDirs.firstOrNull()?.let { mediaDir ->
+                if (!mediaDir.exists()) mediaDir.mkdirs()
+                localProps.copyTo(File(mediaDir, "virtualcam_state.properties"), overwrite = true)
+            }
+
             runRootCommand("cp '${localProps.absolutePath}' '$SHARED_STATE_FILE' && chmod 644 '$SHARED_STATE_FILE'")
         }
     }

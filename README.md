@@ -12,8 +12,12 @@ Remade Android project with:
 3. Open the **Actions** tab in your GitHub repository, click the **Build Android APK** workflow run, and download the **VirtualCam-debug-apk** artifact (`app-debug.apk`).
 
 ## Important Android Platform Notes
-1. **Standalone Mode (Non-Rooted Devices)**: Android's public SDK restricts ordinary third-party apps from killing another app's camera process or injecting frames into another app's `Camera2` session. In standalone mode, `MainActivity` lets you pick target apps, launch them, and preview your custom photo or looping video feed inside VirtualCam.
-2. **System-Wide Hook / Kill Mode (Root + LSPosed)**: `CameraHookEntry.kt` declares an Xposed/LSPosed module (`xposedmodule=true` in `AndroidManifest.xml`). When enabled in LSPosed for your selected target apps, it intercepts `CameraManager.openCamera`, `CameraDevice.createCaptureSession`, and `Camera.setPreviewTexture` to block killed apps or stream your selected photo/video live. `VirtualCamController.killCameraForPackage` also attempts `cmd appops set <pkg> CAMERA ignore` and `am force-stop <pkg>` when root (`su`) is granted.
+1. **Non-Root Modes (No Root Required)**:
+   - **Real Cam (Default)**: Opens your hardware camera live at up to 1080p 60 FPS on launch, with instant switching to **Photo** or **Video**.
+   - **Web Cam (No Root)**: Built-in `WebCamActivity` lets you open `webcamtests.com` or web video calls with your Real Cam by default or custom Photo/Video at true native resolution and 60 FPS.
+   - **System Camera Picker & Floating Feed**: `VirtualCaptureActivity` answers Android `IMAGE_CAPTURE` / `VIDEO_CAPTURE` intents, and `FloatingCameraService` overlays your live feed on any app.
+   - **LSPatch (Rootless Per-App Hook)**: Patch a target app with LSPatch + VirtualCam embedded to inject full-color `YV12`/`NV21`/`YUV_420_888` 60 FPS feeds without root.
+2. **Optional Root + LSPosed Mode**: When root (`su`) or LSPosed is installed, `CameraHookEntry.kt` automatically hooks selected apps system-wide.
 
 ## Build Locally
 Open in Android Studio (JDK 17, Android SDK 34, AGP 8.2.2, Kotlin 1.9.22) and build the `:app` debug variant.

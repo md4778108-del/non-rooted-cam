@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -19,6 +20,7 @@
         android:allowBackup="true"
         android:label="VirtualCam"
         android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
         android:theme="@style/Theme.Material3.DayNight.NoActionBar">
 
         <!-- Optional LSPosed / LSPatch (rootless) Xposed module declarations -->
@@ -38,12 +40,31 @@
         <provider
             android:name=".VirtualCamProvider"
             android:authorities="com.virtualcam.app.provider"
-            android:exported="true" />
+            android:exported="true"
+            android:grantUriPermissions="true" />
 
         <service
             android:name=".FloatingCameraService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <activity
+            android:name=".WebCamActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".VirtualCaptureActivity"
+            android:exported="true"
+            android:label="VirtualCam">
+            <intent-filter>
+                <action android:name="android.media.action.IMAGE_CAPTURE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.media.action.VIDEO_CAPTURE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name=".MainActivity"

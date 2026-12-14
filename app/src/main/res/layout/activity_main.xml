@@ -26,14 +26,14 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
-        android:text="Checking Non-Root &amp; LSPatch/LSPosed status..."
+        android:text="Non-Root Ready · Real Cam, Web Cam, Float &amp; LSPatch"
         android:textSize="12sp"
         android:textStyle="bold" />
 
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="220dp"
-        android:layout_marginTop="12dp"
+        android:layout_height="210dp"
+        android:layout_marginTop="10dp"
         android:background="#0F172A">
 
         <TextureView
@@ -87,7 +87,7 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="10dp"
         android:orientation="horizontal">
 
         <com.google.android.material.button.MaterialButton
@@ -120,7 +120,7 @@
         android:id="@+id/switchMirror"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="4dp"
         android:text="Mirror camera feed" />
 
     <LinearLayout
@@ -131,23 +131,34 @@
         android:orientation="horizontal">
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnWebCam"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1.1"
+            android:text="Web Cam"
+            android:textSize="12sp" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btnFloatOverlay"
             style="?attr/materialButtonOutlinedStyle"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:layout_weight="1"
-            android:text="Float Feed" />
+            android:layout_marginHorizontal="4dp"
+            android:layout_weight="0.9"
+            android:text="Float"
+            android:textSize="12sp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnKillSelectedApps"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:layout_weight="1"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1.1"
             android:backgroundTint="#DC2626"
-            android:text="OBS Kill &amp; Feed"
-            android:textColor="#FFFFFF" />
+            android:text="OBS Feed"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp" />
     </LinearLayout>
 
     <TextView

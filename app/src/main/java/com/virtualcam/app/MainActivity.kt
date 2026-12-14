@@ -2,8 +2,6 @@ package com.virtualcam.app
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -53,7 +51,7 @@ class MainActivity : AppCompatActivity() {
     private var previewSurface: Surface? = null
     private var cameraThread: HandlerThread? = null
     private var cameraHandler: Handler? = null
-    private var previewSize: Size = Size(1920, 1080)
+    private var previewSize: Size = Size(1472, 3264)
     private var useFrontCamera: Boolean = true
     private var activeCameraFpsText: String = "60 FPS"
 
@@ -118,8 +116,8 @@ class MainActivity : AppCompatActivity() {
             binding.tvPrivilegeStatus.text = when {
                 hasRootAccess && xposedActive -> "Root + LSPosed · 1080p 60 FPS Hook Active"
                 hasRootAccess -> "Root Ready · Default Real Cam + 60 FPS Media"
-                xposedActive -> "Non-Root (LSPatch/LSPosed Active) · 1080p 60 FPS Ready"
-                else -> "Non-Root Ready · Real Cam Default, 60 FPS Media & Float"
+                xposedActive -> "Non-Root (LSPatch Active) · Full-Color 60 FPS Ready"
+                else -> "Non-Root Ready · Real Cam, Web Cam (No Root), Float & LSPatch"
             }
         }
     }
@@ -262,10 +260,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun chooseBestHighResSize(choices: Array<Size>): Size {
-        val candidates = choices.filter { it.width <= 1920 && it.height <= 1080 }
+        val exact = choices.firstOrNull {
+            (it.width == 1472 && it.height == 3264) || (it.width == 3264 && it.height == 1472)
+        }
+        if (exact != null) return exact
+        val candidates = choices.filter { it.width <= 3840 && it.height <= 3840 }
         return (if (candidates.isNotEmpty()) candidates else choices.toList())
             .maxByOrNull { it.width.toLong() * it.height.toLong() }
-            ?: Size(1280, 720)
+            ?: Size(1472, 3264)
     }
 
     private fun chooseBestFpsRange(ranges: Array<Range<Int>>?): Range<Int>? {
@@ -319,31 +321,25 @@ class MainActivity : AppCompatActivity() {
         cameraHandler = null
     }
 
-    private fun showNonRootKillDialog(packageNames: List<String>, reason: String) {
+    private fun showNonRootGuideDialog(packageNames: List<String>) {
         val primaryPkg = packageNames.firstOrNull() ?: return
-        val adbCmd = packageNames.joinToString("; ") { pkg ->
-            "pm revoke $pkg android.permission.CAMERA; cmd appops set $pkg CAMERA ignore; am force-stop $pkg"
-        }
-
         AlertDialog.Builder(this)
-            .setTitle("Non-Root Device Options")
+            .setTitle("Non-Root Camera Modes")
             .setMessage(
-                "$reason\n\n" +
-                    "On non-rooted Android devices, choose one of these options:\n" +
-                    "1. Open App Info -> Permissions -> Camera -> Don't allow (and tap Force Stop).\n" +
-                    "2. Copy ADB Command and run via Wireless Debugging / PC ADB.\n" +
-                    "3. For replacing another app's live camera feed without root, patch the target APK with LSPatch using VirtualCam."
+                "No root needed! Choose how you want to use your feed:\n\n" +
+                    "1. Web Cam (No Root): Tap 'Open Web Cam' for webcamtests.com, web video calls, and sites at full real resolution & 60 FPS.\n" +
+                    "2. Other Apps (Open Camera, WhatsApp, etc.): Patch the target app once in LSPatch with VirtualCam embedded so it switches automatically without root.\n" +
+                    "3. System Camera Picker: Apps that use Android's camera picker let you choose VirtualCam directly."
             )
-            .setPositiveButton("Open App Info") { _, _ ->
+            .setPositiveButton("Open Web Cam") { _, _ ->
+                closeRealCamera()
+                startActivity(Intent(this, WebCamActivity::class.java))
+            }
+            .setNeutralButton("App Info") { _, _ ->
                 val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                     data = Uri.parse("package:$primaryPkg")
                 }
                 startActivity(intent)
-            }
-            .setNeutralButton("Copy ADB Cmd") { _, _ ->
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("adb_kill_camera", "adb shell '$adbCmd'"))
-                Toast.makeText(this, "Copied ADB kill command", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Close", null)
             .show()
@@ -352,9 +348,10 @@ class MainActivity : AppCompatActivity() {
     private fun setupRecyclerView() {
         adapter = AppAdapter(
             items = emptyList(),
-            onToggleSelected = { _, _ ->
-                val selected = allApps.filter { it.isSelected }.map { it.packageName }.toSet()
-                controller.saveSelectedPackages(selected)
+            onToggleSelected = { app, selected ->
+                if (selected) controller.grantProviderAccess(app.packageName)
+                val allSelected = allApps.filter { it.isSelected }.map { it.packageName }.toSet()
+                controller.saveSelectedPackages(allSelected)
                 updateSelectedSummary()
             },
             onToggleKillCamera = { app, killed ->
@@ -365,7 +362,7 @@ class MainActivity : AppCompatActivity() {
                         controller.restoreCameraForPackage(app.packageName)
                     }
                     if (killed && !result.enforcedByRoot && !controller.isXposedActive()) {
-                        showNonRootKillDialog(listOf(app.packageName), result.message)
+                        showNonRootGuideDialog(listOf(app.packageName))
                     } else {
                         Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_SHORT).show()
                     }
@@ -374,6 +371,7 @@ class MainActivity : AppCompatActivity() {
             },
             onLaunchApp = { app ->
                 closeRealCamera()
+                controller.grantProviderAccess(app.packageName)
                 if (app.isCameraKilled) {
                     lifecycleScope.launch {
                         controller.killCameraForPackage(app.packageName)
@@ -429,6 +427,11 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        binding.btnWebCam.setOnClickListener {
+            closeRealCamera()
+            startActivity(Intent(this, WebCamActivity::class.java))
+        }
+
         binding.switchMirror.isChecked = controller.isMirrorFeed()
         binding.switchMirror.setOnCheckedChangeListener { _, isChecked ->
             controller.setMirrorFeed(isChecked)
@@ -465,7 +468,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnKillSelectedApps.setOnClickListener {
             val targets = allApps.filter { it.isSelected }
             if (targets.isEmpty()) {
-                Toast.makeText(this, "Select at least one target app first", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Select an app or use Web Cam (No Root)", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             lifecycleScope.launch {
@@ -478,10 +481,7 @@ class MainActivity : AppCompatActivity() {
                 adapter.updateData(allApps)
                 updateSelectedSummary()
                 if (!anyRootEnforced && !controller.isXposedActive()) {
-                    showNonRootKillDialog(
-                        targets.map { it.packageName },
-                        "Non-rooted devices cannot silently revoke another app's camera permission without ADB or LSPatch."
-                    )
+                    showNonRootGuideDialog(targets.map { it.packageName })
                 } else {
                     val hasMedia = controller.getCustomMediaType() != FeedMediaType.NONE
                     Toast.makeText(
@@ -532,7 +532,7 @@ class MainActivity : AppCompatActivity() {
             binding.ivPhotoPreview.visibility = View.VISIBLE
             binding.ivPhotoPreview.scaleX = mirrorScale
             binding.ivPhotoPreview.setImageURI(uri)
-            binding.tvFeedCaption.text = "Virtual Photo Feed · High Res 60 FPS Output"
+            binding.tvFeedCaption.text = "Virtual Photo Feed · 1472×3264 60 FPS Output"
         } else if (type == FeedMediaType.VIDEO) {
             binding.ivPhotoPreview.visibility = View.GONE
             binding.playerViewPreview.visibility = View.VISIBLE
@@ -546,7 +546,7 @@ class MainActivity : AppCompatActivity() {
                 player.prepare()
                 player.play()
             }
-            binding.tvFeedCaption.text = "Virtual Video Feed · 60 FPS Loop Active"
+            binding.tvFeedCaption.text = "Virtual Video Feed · 1472×3264 60 FPS Loop"
         }
     }
 
@@ -570,9 +570,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (controller.getCustomMediaType() == FeedMediaType.NONE) {
-            openRealCameraIfReady()
-        }
+        restoreSavedMediaOrDefaultRealCam()
     }
 
     override fun onPause() {
