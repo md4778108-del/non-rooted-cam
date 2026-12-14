@@ -140,6 +140,15 @@ class VirtualCamController(private val context: Context) {
         copied
     }
 
+    fun clearCustomMedia() {
+        prefs.edit()
+            .remove(KEY_MEDIA_URI)
+            .remove(KEY_MEDIA_PATH)
+            .putString(KEY_MEDIA_TYPE, FeedMediaType.NONE.name)
+            .apply()
+        syncSharedStateFileAsync()
+    }
+
     fun getCustomMediaUri(): Uri? =
         prefs.getString(KEY_MEDIA_URI, null)?.let { Uri.parse(it) }
 

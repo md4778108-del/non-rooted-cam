@@ -26,7 +26,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
-        android:text="Checking Root &amp; LSPosed status..."
+        android:text="Checking Non-Root &amp; LSPatch/LSPosed status..."
         android:textSize="12sp"
         android:textStyle="bold" />
 
@@ -35,6 +35,12 @@
         android:layout_height="220dp"
         android:layout_marginTop="12dp"
         android:background="#0F172A">
+
+        <TextureView
+            android:id="@+id/tvRealCameraPreview"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="visible" />
 
         <ImageView
             android:id="@+id/ivPhotoPreview"
@@ -51,6 +57,20 @@
             android:visibility="gone"
             app:use_controller="false" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnFlipCamera"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_margin="8dp"
+            android:backgroundTint="#99000000"
+            android:minHeight="34dp"
+            android:paddingHorizontal="10dp"
+            android:text="Flip Cam"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp" />
+
         <TextView
             android:id="@+id/tvFeedCaption"
             android:layout_width="wrap_content"
@@ -59,7 +79,7 @@
             android:background="#99000000"
             android:paddingHorizontal="10dp"
             android:paddingVertical="4dp"
-            android:text="Select custom photo or video"
+            android:text="Real Camera Active (Default)"
             android:textColor="#FFFFFF"
             android:textSize="12sp" />
     </FrameLayout>
@@ -71,20 +91,29 @@
         android:orientation="horizontal">
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnUseRealCam"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
+            android:text="Real Cam" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btnPickPhoto"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
+            android:layout_marginHorizontal="4dp"
             android:layout_weight="1"
-            android:text="Pick Photo" />
+            android:text="Photo" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnPickVideo"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="4dp"
             android:layout_weight="1"
-            android:text="Pick Video" />
+            android:text="Video" />
     </LinearLayout>
 
     <com.google.android.material.materialswitch.MaterialSwitch
@@ -126,7 +155,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:text="0 selected · 0 camera killed"
+        android:text="0 selected · 0 OBS replaced"
         android:textSize="13sp" />
 
     <androidx.recyclerview.widget.RecyclerView

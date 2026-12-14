@@ -9,6 +9,8 @@
         <item>com.google.android.apps.meetings</item>
         <item>com.snapchat.android</item>
         <item>com.zhiliaoapp.musically</item>
+        <item>org.telegram.messenger</item>
+        <item>com.discord</item>
         <item>com.android.camera</item>
         <item>com.android.camera2</item>
     </string-array>

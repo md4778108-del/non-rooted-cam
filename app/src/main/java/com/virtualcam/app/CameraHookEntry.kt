@@ -6,14 +6,16 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ImageFormat
 import android.graphics.Matrix
-import android.graphics.Rect
+import android.graphics.Paint
 import android.graphics.SurfaceTexture
 import android.hardware.Camera
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
+import android.media.ImageReader
 import android.media.ImageWriter
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
@@ -21,6 +23,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.view.Surface
 import android.view.SurfaceHolder
 import de.robv.android.xposed.IXposedHookLoadPackage
@@ -32,22 +35,24 @@ import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.Collections
 import java.util.Properties
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * LSPosed / Xposed entry point.
+ * LSPosed / LSPatch (non-root) Xposed entry point.
  * - Uses ContentProvider (content://com.virtualcam.app.provider/...) so target apps read state &
- *   custom photo/video cleanly without SELinux permission denials.
- * - Redirects hardware Camera1/Camera2 output onto an isolated dummy SurfaceTexture so the
- *   app's real preview Surface stays free for MediaPlayer (video) or Canvas (photo).
+ *   custom 1080p/60fps photo/video cleanly without root or SELinux denials.
+ * - Passes through the real physical camera by default (FeedMediaType.NONE).
+ * - Redirects Camera1/Camera2 sessions + CaptureRequests safely across diverse Android apps.
  */
 class CameraHookEntry : IXposedHookLoadPackage {
 
     companion object {
         private val STATE_URI: Uri = Uri.parse("content://com.virtualcam.app.provider/state")
         private val MEDIA_URI: Uri = Uri.parse("content://com.virtualcam.app.provider/media")
+        private const val FRAME_INTERVAL_MS = 16L // ~60 FPS pacing
     }
 
     private data class HookState(
@@ -62,8 +67,11 @@ class CameraHookEntry : IXposedHookLoadPackage {
     private val camera1DummyTex = WeakHashMap<Any, SurfaceTexture>()
     private val camera2RealSurfaces = WeakHashMap<Any, List<Surface>>()
     private val camera2DummySurface = WeakHashMap<Any, Surface>()
+    private val realToDummySurfaceMap = Collections.synchronizedMap(WeakHashMap<Surface, Surface>())
+    private val jpegCaptureSurfaces = Collections.newSetFromMap(Collections.synchronizedMap(WeakHashMap<Surface, Boolean>()))
     private val activeStoppers = WeakHashMap<Any, MutableList<() -> Unit>>()
-    private val hookedPreviewCallbacks = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val hookedPreviewCallbacks = Collections.synchronizedSet(HashSet<String>())
+    private val hqPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
     private var cachedNv21Key: String = ""
     private var cachedNv21Data: ByteArray? = null
     private var cachedNv21AtMs: Long = 0L
@@ -204,7 +212,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
 
                     camera1RealSurface[cam] = holder.surface
                     val dummy = camera1DummyTex.getOrPut(cam) {
-                        SurfaceTexture(10).apply { setDefaultBufferSize(1280, 720) }
+                        SurfaceTexture(10).apply { setDefaultBufferSize(1920, 1080) }
                     }
                     runCatching { cam.setPreviewTexture(dummy) }
                     param.result = null
@@ -232,7 +240,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
 
                     camera1RealSurface[cam] = Surface(tex)
                     val newDummy = camera1DummyTex.getOrPut(cam) {
-                        SurfaceTexture(11).apply { setDefaultBufferSize(1280, 720) }
+                        SurfaceTexture(11).apply { setDefaultBufferSize(1920, 1080) }
                     }
                     param.args[0] = newDummy
                 }
@@ -322,7 +330,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
 
                     val device = param.thisObject ?: return
                     val dummySurface = camera2DummySurface.getOrPut(device) {
-                        val st = SurfaceTexture(12).apply { setDefaultBufferSize(1280, 720) }
+                        val st = SurfaceTexture(12).apply { setDefaultBufferSize(1920, 1080) }
                         Surface(st)
                     }
 
@@ -333,6 +341,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
                         val surfaceList = rawList.filterIsInstance<Surface>()
                         if (surfaceList.isNotEmpty()) {
                             camera2RealSurfaces[device] = surfaceList
+                            surfaceList.forEach { realToDummySurfaceMap[it] = dummySurface }
                             param.args[listIdx] = listOf(dummySurface)
                             stopRenderersFor(device)
                             surfaceList.forEach { surface ->
@@ -345,6 +354,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
                             val realSurfaces = outputConfigList.mapNotNull { it.surface }
                             if (realSurfaces.isNotEmpty()) {
                                 camera2RealSurfaces[device] = realSurfaces
+                                realSurfaces.forEach { realToDummySurfaceMap[it] = dummySurface }
                                 param.args[listIdx] = listOf(OutputConfiguration(dummySurface))
                                 stopRenderersFor(device)
                                 realSurfaces.forEach { surface ->
@@ -362,6 +372,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
                             val realSurfaces = config.outputConfigurations.mapNotNull { it.surface }
                             if (realSurfaces.isNotEmpty()) {
                                 camera2RealSurfaces[device] = realSurfaces
+                                realSurfaces.forEach { realToDummySurfaceMap[it] = dummySurface }
                                 val dummyConfig = SessionConfiguration(
                                     config.sessionType,
                                     listOf(OutputConfiguration(dummySurface)),
@@ -386,6 +397,11 @@ class CameraHookEntry : IXposedHookLoadPackage {
                 "createCaptureSessionByOutputConfigurations",
                 sessionHook
             )
+            XposedBridge.hookAllMethods(
+                cameraDeviceImplClass,
+                "createReprocessableCaptureSession",
+                sessionHook
+            )
             XposedHelpers.findAndHookMethod(
                 cameraDeviceImplClass,
                 "close",
@@ -396,6 +412,110 @@ class CameraHookEntry : IXposedHookLoadPackage {
                 }
             )
         }
+
+        // Track ImageReader JPEG still-capture surfaces cleanly (API 19+)
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                ImageReader::class.java,
+                "getSurface",
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val reader = param.thisObject as? ImageReader ?: return
+                        if (reader.imageFormat == ImageFormat.JPEG) {
+                            (param.result as? Surface)?.let { jpegCaptureSurfaces.add(it) }
+                        }
+                    }
+                }
+            )
+        }
+
+        // Remap CaptureRequest.Builder.addTarget(Surface) to dummySurface so Camera2 sessions never throw unconfigured Surface errors
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                CaptureRequest.Builder::class.java,
+                "addTarget",
+                Surface::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val state = readHookState()
+                        if (!isObsReplaceActive(state, pkg)) return
+                        val target = param.args[0] as? Surface ?: return
+                        if (jpegCaptureSurfaces.contains(target)) return
+                        val mapped = realToDummySurfaceMap[target]
+                        if (mapped != null) {
+                            param.args[0] = mapped
+                        }
+                    }
+                }
+            )
+        }
+
+        // Also remap CaptureRequests inside CameraCaptureSessionImpl if built before createCaptureSession
+        val sessionImplClass = XposedHelpers.findClassIfExists(
+            "android.hardware.camera2.impl.CameraCaptureSessionImpl",
+            lpparam.classLoader
+        )
+        if (sessionImplClass != null) {
+            val requestRemapHook = object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val state = readHookState()
+                    if (!isObsReplaceActive(state, pkg)) return
+                    val firstArg = param.args.firstOrNull()
+                    if (firstArg is CaptureRequest) {
+                        remapCaptureRequestSurfaces(firstArg, state)
+                    } else if (firstArg is List<*>) {
+                        firstArg.filterIsInstance<CaptureRequest>().forEach { req ->
+                            remapCaptureRequestSurfaces(req, state)
+                        }
+                    }
+                }
+            }
+            listOf("setRepeatingRequest", "setRepeatingBurst", "capture", "captureBurst").forEach { m ->
+                XposedBridge.hookAllMethods(sessionImplClass, m, requestRemapHook)
+            }
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun remapCaptureRequestSurfaces(request: CaptureRequest, state: HookState) {
+        runCatching {
+            val surfaceSet = XposedHelpers.getObjectField(request, "mSurfaceSet") as? MutableCollection<Surface>
+                ?: return
+            var dummyReplacement: Surface? = null
+            var hadRealSurface = false
+            val snapshot = surfaceSet.toList()
+            for (s in snapshot) {
+                if (jpegCaptureSurfaces.contains(s)) {
+                    pushJpegToCaptureSurface(s, state)
+                }
+                val mapped = realToDummySurfaceMap[s]
+                if (mapped != null) {
+                    hadRealSurface = true
+                    dummyReplacement = mapped
+                }
+            }
+            if (hadRealSurface && dummyReplacement != null) {
+                surfaceSet.clear()
+                surfaceSet.add(dummyReplacement)
+            }
+        }
+    }
+
+    private fun pushJpegToCaptureSurface(surface: Surface, state: HookState) {
+        val appContext = getAppContext() ?: return
+        Thread {
+            val jpegBytes = buildJpegSnapshot(appContext, state) ?: return@Thread
+            runCatching {
+                val writer = ImageWriter.newInstance(surface, 1)
+                val img = writer.dequeueInputImage()
+                val buf = img.planes[0].buffer
+                buf.clear()
+                val len = minOf(buf.remaining(), jpegBytes.size)
+                buf.put(jpegBytes, 0, len)
+                writer.queueInputImage(img)
+                writer.close()
+            }
+        }.start()
     }
 
     private fun stopRenderersFor(owner: Any) {
@@ -407,6 +527,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
     }
 
     private fun startVirtualFeedOnSurface(owner: Any, surface: Surface, state: HookState) {
+        if (jpegCaptureSurfaces.contains(surface)) return
         val appContext = getAppContext() ?: return
         val stopped = AtomicBoolean(false)
 
@@ -417,6 +538,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
                     val player = MediaPlayer()
                     player.setSurface(surface)
                     player.setDataSource(appContext, MEDIA_URI)
+                    player.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
                     player.isLooping = true
                     player.setVolume(0f, 0f)
                     player.setOnErrorListener { mp, _, _ ->
@@ -442,6 +564,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
             }
         } else {
             val thread = Thread {
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
                 val bitmap = loadPhotoBitmap(appContext, state) ?: return@Thread
                 var useImageWriter = false
 
@@ -459,6 +582,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
 
                 if (!useImageWriter) {
                     while (!stopped.get() && surface.isValid) {
+                        val frameStart = System.currentTimeMillis()
                         val ok = runCatching {
                             val canvas: Canvas = surface.lockCanvas(null)
                             drawBitmapCenterCrop(canvas, bitmap, state.mirrorFeed)
@@ -466,10 +590,11 @@ class CameraHookEntry : IXposedHookLoadPackage {
                             true
                         }.getOrDefault(false)
                         if (!ok) break
-                        runCatching { Thread.sleep(33) }
+                        val sleepMs = (FRAME_INTERVAL_MS - (System.currentTimeMillis() - frameStart)).coerceAtLeast(2L)
+                        runCatching { Thread.sleep(sleepMs) }
                     }
                 } else {
-                    val writer = runCatching { ImageWriter.newInstance(surface, 2) }.getOrNull()
+                    val writer = runCatching { ImageWriter.newInstance(surface, 3) }.getOrNull()
                     if (writer != null) {
                         registerStopper(owner) {
                             stopped.set(true)
@@ -479,10 +604,13 @@ class CameraHookEntry : IXposedHookLoadPackage {
                         var cachedW = 0
                         var cachedH = 0
                         while (!stopped.get() && surface.isValid) {
+                            val frameStart = System.currentTimeMillis()
                             val pushed = runCatching {
                                 val img = writer.dequeueInputImage()
                                 if (img.format != ImageFormat.YUV_420_888) {
-                                    // Skip non-YUV still-capture surfaces (e.g. JPEG ImageReader)
+                                    if (img.format == ImageFormat.JPEG) {
+                                        jpegCaptureSurfaces.add(surface)
+                                    }
                                     img.close()
                                     return@runCatching false
                                 }
@@ -502,7 +630,8 @@ class CameraHookEntry : IXposedHookLoadPackage {
                                 true
                             }.getOrDefault(false)
                             if (!pushed) break
-                            runCatching { Thread.sleep(66) }
+                            val sleepMs = (FRAME_INTERVAL_MS - (System.currentTimeMillis() - frameStart)).coerceAtLeast(2L)
+                            runCatching { Thread.sleep(sleepMs) }
                         }
                         cachedScaled?.recycle()
                         runCatching { writer.close() }
@@ -526,21 +655,53 @@ class CameraHookEntry : IXposedHookLoadPackage {
         stopped: AtomicBoolean
     ) {
         val thread = Thread {
-            val writer = runCatching { ImageWriter.newInstance(surface, 2) }.getOrNull() ?: return@Thread
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
+            val writer = runCatching { ImageWriter.newInstance(surface, 3) }.getOrNull() ?: return@Thread
+            val retriever = MediaMetadataRetriever()
+            val opened = runCatching {
+                runCatching { retriever.setDataSource(appContext, MEDIA_URI) }
+                    .onFailure {
+                        if (state.mediaPath.isNotBlank()) retriever.setDataSource(state.mediaPath)
+                    }
+                true
+            }.getOrDefault(false)
+            if (!opened) {
+                runCatching { retriever.release() }
+                runCatching { writer.close() }
+                return@Thread
+            }
+
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.coerceAtLeast(100L) ?: 3000L
+
             registerStopper(owner) {
                 stopped.set(true)
                 runCatching { writer.close() }
             }
             val startMs = System.currentTimeMillis()
             while (!stopped.get() && surface.isValid) {
+                val frameStart = System.currentTimeMillis()
                 val pushed = runCatching {
                     val img = writer.dequeueInputImage()
                     if (img.format != ImageFormat.YUV_420_888) {
+                        if (img.format == ImageFormat.JPEG) {
+                            jpegCaptureSurfaces.add(surface)
+                        }
                         img.close()
                         return@runCatching false
                     }
-                    val elapsedUs = (System.currentTimeMillis() - startMs) * 1000L
-                    val frame = loadVideoFrameBitmap(appContext, state, elapsedUs)
+                    val targetUs = ((frameStart - startMs) % durationMs) * 1000L
+                    val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            targetUs,
+                            MediaMetadataRetriever.OPTION_CLOSEST,
+                            img.width,
+                            img.height
+                        ) ?: retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } else {
+                        retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                            ?: retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
                     if (frame != null) {
                         val scaled = createCroppedScaledBitmap(frame, img.width, img.height, state.mirrorFeed)
                         frame.recycle()
@@ -551,8 +712,10 @@ class CameraHookEntry : IXposedHookLoadPackage {
                     true
                 }.getOrDefault(false)
                 if (!pushed) break
-                runCatching { Thread.sleep(80) }
+                val sleepMs = (FRAME_INTERVAL_MS - (System.currentTimeMillis() - frameStart)).coerceAtLeast(2L)
+                runCatching { Thread.sleep(sleepMs) }
             }
+            runCatching { retriever.release() }
             runCatching { writer.close() }
         }
         registerStopper(owner) {
@@ -592,20 +755,29 @@ class CameraHookEntry : IXposedHookLoadPackage {
         val vPixelStride = planes[2].pixelStride
 
         for (j in 0 until h) {
+            val rowOffset = j * w
+            val yOutRow = j * yRowStride
             for (i in 0 until w) {
-                val c = argb[j * w + i]
+                val c = argb[rowOffset + i]
                 val r = (c shr 16) and 0xFF
                 val g = (c shr 8) and 0xFF
                 val b = c and 0xFF
 
                 val y = ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16
-                yBuf.put(j * yRowStride + i * yPixelStride, y.coerceIn(0, 255).toByte())
+                yBuf.put(yOutRow + i * yPixelStride, y.coerceIn(0, 255).toByte())
 
-                if ((j and 1) == 0 && (i and 1) == 0) {
-                    val u = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
-                    val v = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
-                    val uvRow = j / 2
-                    val uvCol = i / 2
+                if ((j and 1) == 0 && (i and 1) == 0 && j + 1 < h && i + 1 < w) {
+                    val c01 = argb[rowOffset + i + 1]
+                    val c10 = argb[(j + 1) * w + i]
+                    val c11 = argb[(j + 1) * w + i + 1]
+                    val rAvg = (r + ((c01 shr 16) and 0xFF) + ((c10 shr 16) and 0xFF) + ((c11 shr 16) and 0xFF)) shr 2
+                    val gAvg = (g + ((c01 shr 8) and 0xFF) + ((c10 shr 8) and 0xFF) + ((c11 shr 8) and 0xFF)) shr 2
+                    val bAvg = (b + (c01 and 0xFF) + (c10 and 0xFF) + (c11 and 0xFF)) shr 2
+
+                    val u = ((-38 * rAvg - 74 * gAvg + 112 * bAvg + 128) shr 8) + 128
+                    val v = ((112 * rAvg - 94 * gAvg - 18 * bAvg + 128) shr 8) + 128
+                    val uvRow = j shr 1
+                    val uvCol = i shr 1
                     uBuf.put(uvRow * uRowStride + uvCol * uPixelStride, u.coerceIn(0, 255).toByte())
                     vBuf.put(uvRow * vRowStride + uvCol * vPixelStride, v.coerceIn(0, 255).toByte())
                 }
@@ -658,7 +830,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
     private fun getOrBuildNv21Frame(w: Int, h: Int, state: HookState): ByteArray? {
         val now = System.currentTimeMillis()
         val key = "${w}x${h}_${state.mediaType}_${state.mirrorFeed}_${state.mediaPath}"
-        val refreshMs = if (state.mediaType == "VIDEO") 120L else 1500L
+        val refreshMs = if (state.mediaType == "VIDEO") 16L else 1500L
         val existing = cachedNv21Data
         if (existing != null && cachedNv21Key == key && (now - cachedNv21AtMs) < refreshMs) {
             return existing
@@ -666,7 +838,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
 
         val appContext = getAppContext() ?: return existing
         val srcBitmap = if (state.mediaType == "VIDEO") {
-            loadVideoFrameBitmap(appContext, state, (now % 10_000L) * 1000L)
+            loadVideoFrameBitmap(appContext, state, (now % 30_000L) * 1000L)
         } else {
             loadPhotoBitmap(appContext, state)
         } ?: return existing
@@ -692,7 +864,8 @@ class CameraHookEntry : IXposedHookLoadPackage {
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull()?.coerceAtLeast(1L) ?: 3000L
             val targetUs = ((timeUs / 1000L) % durationMs) * 1000L
-            val frame = retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            val frame = retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                ?: retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: retriever.getFrameAtTime(0)
             retriever.release()
             frame
@@ -706,16 +879,24 @@ class CameraHookEntry : IXposedHookLoadPackage {
         var yIndex = 0
         var uvIndex = w * h
         for (j in 0 until h) {
+            val rowOffset = j * w
             for (i in 0 until w) {
-                val c = argb[j * w + i]
+                val c = argb[rowOffset + i]
                 val r = (c shr 16) and 0xFF
                 val g = (c shr 8) and 0xFF
                 val b = c and 0xFF
                 val y = ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16
                 nv21[yIndex++] = y.coerceIn(0, 255).toByte()
-                if ((j and 1) == 0 && (i and 1) == 0 && uvIndex + 1 < nv21.size) {
-                    val u = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
-                    val v = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
+                if ((j and 1) == 0 && (i and 1) == 0 && j + 1 < h && i + 1 < w && uvIndex + 1 < nv21.size) {
+                    val c01 = argb[rowOffset + i + 1]
+                    val c10 = argb[(j + 1) * w + i]
+                    val c11 = argb[(j + 1) * w + i + 1]
+                    val rAvg = (r + ((c01 shr 16) and 0xFF) + ((c10 shr 16) and 0xFF) + ((c11 shr 16) and 0xFF)) shr 2
+                    val gAvg = (g + ((c01 shr 8) and 0xFF) + ((c10 shr 8) and 0xFF) + ((c11 shr 8) and 0xFF)) shr 2
+                    val bAvg = (b + (c01 and 0xFF) + (c10 and 0xFF) + (c11 and 0xFF)) shr 2
+
+                    val u = ((-38 * rAvg - 74 * gAvg + 112 * bAvg + 128) shr 8) + 128
+                    val v = ((112 * rAvg - 94 * gAvg - 18 * bAvg + 128) shr 8) + 128
                     nv21[uvIndex++] = v.coerceIn(0, 255).toByte()
                     nv21[uvIndex++] = u.coerceIn(0, 255).toByte()
                 }
@@ -725,12 +906,16 @@ class CameraHookEntry : IXposedHookLoadPackage {
     }
 
     private fun loadPhotoBitmap(appContext: Context, state: HookState): Bitmap? {
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inScaled = false
+        }
         return runCatching {
             appContext.contentResolver.openInputStream(MEDIA_URI)?.use { stream ->
-                BitmapFactory.decodeStream(stream)
+                BitmapFactory.decodeStream(stream, null, opts)
             }
         }.getOrNull() ?: runCatching {
-            if (state.mediaPath.isNotBlank()) BitmapFactory.decodeFile(state.mediaPath) else null
+            if (state.mediaPath.isNotBlank()) BitmapFactory.decodeFile(state.mediaPath, opts) else null
         }.getOrNull()
     }
 
@@ -753,7 +938,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
         if (mirror) {
             matrix.postScale(-1f, 1f, cw / 2f, ch / 2f)
         }
-        canvas.drawBitmap(bitmap, matrix, null)
+        canvas.drawBitmap(bitmap, matrix, hqPaint)
     }
 
     private fun buildJpegSnapshot(appContext: Context, state: HookState): ByteArray? {
