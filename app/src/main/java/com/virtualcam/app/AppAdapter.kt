@@ -37,10 +37,11 @@ class AppAdapter(
 
             switchKillCamera.setOnCheckedChangeListener(null)
             switchKillCamera.isChecked = item.isCameraKilled
-            switchKillCamera.text = if (item.isCameraKilled) "Killed" else "Active"
+            switchKillCamera.text = if (item.isCameraKilled) "OBS On" else "Real Cam"
             switchKillCamera.setOnCheckedChangeListener { _, isChecked ->
                 item.isCameraKilled = isChecked
-                switchKillCamera.text = if (isChecked) "Killed" else "Active"
+                if (isChecked) item.isSelected = true
+                switchKillCamera.text = if (isChecked) "OBS On" else "Real Cam"
                 onToggleKillCamera(item, isChecked)
             }
 

@@ -161,13 +161,28 @@ class VirtualCamController(private val context: Context) {
         val resolved = pm.queryIntentActivities(launchIntent, PackageManager.MATCH_ALL)
         val selectedSet = getSelectedPackages()
         val killedSet = getKilledCameraPackages()
+        val alwaysIncludeSystem = setOf(
+            "com.android.chrome",
+            "com.android.camera",
+            "com.android.camera2",
+            "com.android.browser"
+        )
 
         return resolved
             .asSequence()
             .mapNotNull { it.activityInfo?.applicationInfo }
             .distinctBy { it.packageName }
             .filter { it.packageName != context.packageName }
-            .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 || selectedSet.contains(it.packageName) }
+            .filter { info ->
+                val isUserApp = (info.flags and ApplicationInfo.FLAG_SYSTEM) == 0
+                val isTracked = selectedSet.contains(info.packageName) || killedSet.contains(info.packageName)
+                val isKnownTarget = alwaysIncludeSystem.contains(info.packageName)
+                val requestsCamera = runCatching {
+                    val pkgInfo = pm.getPackageInfo(info.packageName, PackageManager.GET_PERMISSIONS)
+                    pkgInfo.requestedPermissions?.contains(android.Manifest.permission.CAMERA) == true
+                }.getOrDefault(false)
+                isUserApp || isTracked || isKnownTarget || requestsCamera
+            }
             .map { info ->
                 TargetAppItem(
                     packageName = info.packageName,
@@ -181,27 +196,51 @@ class VirtualCamController(private val context: Context) {
     }
 
     /**
-     * Enforces camera kill for another app via Root (pm revoke + appops ignore + am force-stop)
-     * and writes state to ContentProvider/SHARED_STATE_FILE so CameraHookEntry blocks openCamera() in LSPosed.
+     * OBS-style Kill Real Camera:
+     * - When a custom Photo or Video is loaded, marks the app for OBS replacement (adds to selected + killed)
+     *   and keeps CAMERA permission granted so the target app opens cleanly and shows your selected media.
+     * - When NO media is loaded (NONE), hard-blocks the app's camera via root/LSPosed.
      */
     suspend fun killCameraForPackage(packageName: String): EnforcementResult = withContext(Dispatchers.IO) {
         setCameraKilled(packageName, true)
+        val hasMedia = getCustomMediaType() != FeedMediaType.NONE
+        if (hasMedia) {
+            val selected = getSelectedPackages()
+            selected.add(packageName)
+            saveSelectedPackages(selected)
+        }
         syncSharedStateFile()
 
-        val cmd = buildString {
-            append("pm revoke $packageName android.permission.CAMERA; ")
-            append("cmd appops set $packageName CAMERA ignore; ")
-            append("am force-stop $packageName")
+        val cmd = if (hasMedia) {
+            buildString {
+                append("pm grant $packageName android.permission.CAMERA; ")
+                append("cmd appops set $packageName CAMERA allow; ")
+                append("am force-stop $packageName")
+            }
+        } else {
+            buildString {
+                append("pm revoke $packageName android.permission.CAMERA; ")
+                append("cmd appops set $packageName CAMERA ignore; ")
+                append("am force-stop $packageName")
+            }
         }
         val rootOk = runRootCommand(cmd)
         when {
+            hasMedia && rootOk -> EnforcementResult(
+                enforcedByRoot = true,
+                message = "Real camera killed -> OBS Virtual Feed active for $packageName"
+            )
+            hasMedia && isXposedActive() -> EnforcementResult(
+                enforcedByRoot = false,
+                message = "OBS Virtual Feed active for $packageName (reopen app if running)"
+            )
             rootOk -> EnforcementResult(
                 enforcedByRoot = true,
-                message = "Camera revoked and process stopped for $packageName"
+                message = "Camera blocked and stopped for $packageName"
             )
             isXposedActive() -> EnforcementResult(
                 enforcedByRoot = false,
-                message = "Camera killed via LSPosed hook for $packageName (reopen app if running)"
+                message = "Camera blocked via LSPosed for $packageName (reopen app if running)"
             )
             else -> EnforcementResult(
                 enforcedByRoot = false,

@@ -87,34 +87,37 @@
             android:text="Pick Video" />
     </LinearLayout>
 
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/switchMirror"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="Mirror camera feed" />
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="4dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
-
-        <com.google.android.material.materialswitch.MaterialSwitch
-            android:id="@+id/switchMirror"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="Mirror feed" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnFloatOverlay"
             style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginEnd="6dp"
+            android:layout_weight="1"
             android:text="Float Feed" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnKillSelectedApps"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
             android:backgroundTint="#DC2626"
-            android:text="Kill Selected"
+            android:text="OBS Kill &amp; Feed"
             android:textColor="#FFFFFF" />
     </LinearLayout>
 

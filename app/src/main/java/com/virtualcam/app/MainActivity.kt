@@ -234,9 +234,14 @@ class MainActivity : AppCompatActivity() {
                         "Non-rooted devices cannot silently revoke another app's camera permission without ADB or LSPatch."
                     )
                 } else {
+                    val hasMedia = controller.getCustomMediaType() != FeedMediaType.NONE
                     Toast.makeText(
                         this@MainActivity,
-                        "Killed camera on ${targets.size} selected app(s)",
+                        if (hasMedia) {
+                            "OBS Virtual Feed armed for ${targets.size} app(s)"
+                        } else {
+                            "Blocked camera on ${targets.size} selected app(s)"
+                        },
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -286,9 +291,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateSelectedSummary() {
         val selectedCount = allApps.count { it.isSelected }
-        val killedCount = allApps.count { it.isCameraKilled }
+        val obsCount = allApps.count { it.isCameraKilled }
         binding.tvSelectionSummary.text =
-            "$selectedCount selected · $killedCount camera killed"
+            "$selectedCount selected · $obsCount OBS replaced"
     }
 
     private fun releasePlayer() {

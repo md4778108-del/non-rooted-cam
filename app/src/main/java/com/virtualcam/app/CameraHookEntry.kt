@@ -63,6 +63,10 @@ class CameraHookEntry : IXposedHookLoadPackage {
     private val camera2RealSurfaces = WeakHashMap<Any, List<Surface>>()
     private val camera2DummySurface = WeakHashMap<Any, Surface>()
     private val activeStoppers = WeakHashMap<Any, MutableList<() -> Unit>>()
+    private val hookedPreviewCallbacks = java.util.Collections.synchronizedSet(HashSet<String>())
+    private var cachedNv21Key: String = ""
+    private var cachedNv21Data: ByteArray? = null
+    private var cachedNv21AtMs: Long = 0L
 
     private fun getAppContext(): Context? = runCatching {
         val activityThread = Class.forName("android.app.ActivityThread")
@@ -118,6 +122,12 @@ class CameraHookEntry : IXposedHookLoadPackage {
         )
     }
 
+    private fun isObsReplaceActive(state: HookState, pkg: String): Boolean =
+        state.mediaType != "NONE" && (state.selected.contains(pkg) || state.killed.contains(pkg))
+
+    private fun isHardBlockActive(state: HookState, pkg: String): Boolean =
+        state.killed.contains(pkg) && state.mediaType == "NONE"
+
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         val pkg = lpparam.packageName
 
@@ -133,14 +143,14 @@ class CameraHookEntry : IXposedHookLoadPackage {
             return
         }
 
-        // Block ALL Camera2 openCamera overloads when killed
+        // Block ALL Camera2 openCamera overloads ONLY when hard-blocked (no replacement media)
         XposedBridge.hookAllMethods(
             CameraManager::class.java,
             "openCamera",
             object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val state = readHookState()
-                    if (!state.killed.contains(pkg)) return
+                    if (!isHardBlockActive(state, pkg)) return
 
                     val callback = param.args.firstOrNull { it is CameraDevice.StateCallback }
                     if (callback != null) {
@@ -156,20 +166,20 @@ class CameraHookEntry : IXposedHookLoadPackage {
                         )
                     }
                     param.result = null
-                    XposedBridge.log("VirtualCam: Killed Camera2 openCamera() for $pkg")
+                    XposedBridge.log("VirtualCam: Hard-blocked Camera2 openCamera() for $pkg")
                 }
             }
         )
 
-        // Block ALL legacy Camera1 Camera.open() overloads when killed
+        // Block ALL legacy Camera1 Camera.open() overloads ONLY when hard-blocked (no replacement media)
         XposedBridge.hookAllMethods(
             Camera::class.java,
             "open",
             object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val state = readHookState()
-                    if (state.killed.contains(pkg)) {
-                        XposedBridge.log("VirtualCam: Killed Camera1 open() for $pkg")
+                    if (isHardBlockActive(state, pkg)) {
+                        XposedBridge.log("VirtualCam: Hard-blocked Camera1 open() for $pkg")
                         param.throwable = RuntimeException("Camera killed by VirtualCam")
                     }
                 }
@@ -184,11 +194,11 @@ class CameraHookEntry : IXposedHookLoadPackage {
             object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val state = readHookState()
-                    if (state.killed.contains(pkg)) {
+                    if (isHardBlockActive(state, pkg)) {
                         param.result = null
                         return
                     }
-                    if (!state.selected.contains(pkg) || state.mediaType == "NONE") return
+                    if (!isObsReplaceActive(state, pkg)) return
                     val holder = param.args[0] as? SurfaceHolder ?: return
                     val cam = param.thisObject as? Camera ?: return
 
@@ -196,7 +206,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
                     val dummy = camera1DummyTex.getOrPut(cam) {
                         SurfaceTexture(10).apply { setDefaultBufferSize(1280, 720) }
                     }
-                    cam.setPreviewTexture(dummy)
+                    runCatching { cam.setPreviewTexture(dummy) }
                     param.result = null
                 }
             }
@@ -210,11 +220,11 @@ class CameraHookEntry : IXposedHookLoadPackage {
             object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val state = readHookState()
-                    if (state.killed.contains(pkg)) {
+                    if (isHardBlockActive(state, pkg)) {
                         param.result = null
                         return
                     }
-                    if (!state.selected.contains(pkg) || state.mediaType == "NONE") return
+                    if (!isObsReplaceActive(state, pkg)) return
                     val tex = param.args[0] as? SurfaceTexture ?: return
                     val cam = param.thisObject ?: return
                     val dummy = camera1DummyTex[cam]
@@ -236,8 +246,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
             object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val state = readHookState()
-                    if (state.killed.contains(pkg) || !state.selected.contains(pkg)) return
-                    if (state.mediaType == "NONE") return
+                    if (!isObsReplaceActive(state, pkg)) return
                     val cam = param.thisObject ?: return
                     val realSurface = camera1RealSurface[cam] ?: return
                     stopRenderersFor(cam)
@@ -253,8 +262,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
             object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val state = readHookState()
-                    if (state.killed.contains(pkg) || !state.selected.contains(pkg)) return
-                    if (state.mediaType == "NONE") return
+                    if (!isObsReplaceActive(state, pkg)) return
                     val cam = param.thisObject as? Camera ?: return
                     val jpegCallback = param.args.lastOrNull { it is Camera.PictureCallback } as? Camera.PictureCallback
                         ?: return
@@ -272,6 +280,21 @@ class CameraHookEntry : IXposedHookLoadPackage {
                 }
             }
         )
+
+        // Camera1: intercept setPreviewCallback* so Chrome (LEGACY Camera1) & apps reading onPreviewFrame get virtual NV21 frames
+        val previewCbHook = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val cb = param.args.firstOrNull() as? Camera.PreviewCallback ?: return
+                hookPreviewCallbackClass(cb.javaClass, pkg)
+            }
+        }
+        listOf(
+            "setPreviewCallback",
+            "setPreviewCallbackWithBuffer",
+            "setOneShotPreviewCallback"
+        ).forEach { methodName ->
+            XposedBridge.hookAllMethods(Camera::class.java, methodName, previewCbHook)
+        }
 
         // Camera1 cleanup
         listOf("stopPreview", "release").forEach { methodName ->
@@ -295,8 +318,7 @@ class CameraHookEntry : IXposedHookLoadPackage {
             val sessionHook = object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val state = readHookState()
-                    if (state.killed.contains(pkg) || !state.selected.contains(pkg)) return
-                    if (state.mediaType == "NONE") return
+                    if (!isObsReplaceActive(state, pkg)) return
 
                     val device = param.thisObject ?: return
                     val dummySurface = camera2DummySurface.getOrPut(device) {
@@ -397,6 +419,11 @@ class CameraHookEntry : IXposedHookLoadPackage {
                     player.setDataSource(appContext, MEDIA_URI)
                     player.isLooping = true
                     player.setVolume(0f, 0f)
+                    player.setOnErrorListener { mp, _, _ ->
+                        runCatching { mp.release() }
+                        startImageWriterVideoFallback(owner, surface, appContext, state, stopped)
+                        true
+                    }
                     player.setOnPreparedListener { mp ->
                         if (!stopped.get()) mp.start() else mp.release()
                     }
@@ -409,7 +436,8 @@ class CameraHookEntry : IXposedHookLoadPackage {
                         }
                     }
                 }.onFailure { err ->
-                    XposedBridge.log("VirtualCam video hook error: ${err.message}")
+                    XposedBridge.log("VirtualCam video hook fallback: ${err.message}")
+                    startImageWriterVideoFallback(owner, surface, appContext, state, stopped)
                 }
             }
         } else {
@@ -453,20 +481,23 @@ class CameraHookEntry : IXposedHookLoadPackage {
                         while (!stopped.get() && surface.isValid) {
                             val pushed = runCatching {
                                 val img = writer.dequeueInputImage()
-                                if (img.format == ImageFormat.YUV_420_888) {
-                                    if (cachedScaled == null || cachedW != img.width || cachedH != img.height) {
-                                        cachedScaled?.recycle()
-                                        cachedScaled = createCroppedScaledBitmap(
-                                            bitmap,
-                                            img.width,
-                                            img.height,
-                                            state.mirrorFeed
-                                        )
-                                        cachedW = img.width
-                                        cachedH = img.height
-                                    }
-                                    cachedScaled?.let { writeBitmapToYuvImage(it, img) }
+                                if (img.format != ImageFormat.YUV_420_888) {
+                                    // Skip non-YUV still-capture surfaces (e.g. JPEG ImageReader)
+                                    img.close()
+                                    return@runCatching false
                                 }
+                                if (cachedScaled == null || cachedW != img.width || cachedH != img.height) {
+                                    cachedScaled?.recycle()
+                                    cachedScaled = createCroppedScaledBitmap(
+                                        bitmap,
+                                        img.width,
+                                        img.height,
+                                        state.mirrorFeed
+                                    )
+                                    cachedW = img.width
+                                    cachedH = img.height
+                                }
+                                cachedScaled?.let { writeBitmapToYuvImage(it, img) }
                                 writer.queueInputImage(img)
                                 true
                             }.getOrDefault(false)
@@ -485,6 +516,50 @@ class CameraHookEntry : IXposedHookLoadPackage {
             }
             thread.start()
         }
+    }
+
+    private fun startImageWriterVideoFallback(
+        owner: Any,
+        surface: Surface,
+        appContext: Context,
+        state: HookState,
+        stopped: AtomicBoolean
+    ) {
+        val thread = Thread {
+            val writer = runCatching { ImageWriter.newInstance(surface, 2) }.getOrNull() ?: return@Thread
+            registerStopper(owner) {
+                stopped.set(true)
+                runCatching { writer.close() }
+            }
+            val startMs = System.currentTimeMillis()
+            while (!stopped.get() && surface.isValid) {
+                val pushed = runCatching {
+                    val img = writer.dequeueInputImage()
+                    if (img.format != ImageFormat.YUV_420_888) {
+                        img.close()
+                        return@runCatching false
+                    }
+                    val elapsedUs = (System.currentTimeMillis() - startMs) * 1000L
+                    val frame = loadVideoFrameBitmap(appContext, state, elapsedUs)
+                    if (frame != null) {
+                        val scaled = createCroppedScaledBitmap(frame, img.width, img.height, state.mirrorFeed)
+                        frame.recycle()
+                        writeBitmapToYuvImage(scaled, img)
+                        scaled.recycle()
+                    }
+                    writer.queueInputImage(img)
+                    true
+                }.getOrDefault(false)
+                if (!pushed) break
+                runCatching { Thread.sleep(80) }
+            }
+            runCatching { writer.close() }
+        }
+        registerStopper(owner) {
+            stopped.set(true)
+            thread.interrupt()
+        }
+        thread.start()
     }
 
     private fun createCroppedScaledBitmap(
@@ -536,6 +611,117 @@ class CameraHookEntry : IXposedHookLoadPackage {
                 }
             }
         }
+    }
+
+    private fun hookPreviewCallbackClass(cbClass: Class<*>, pkg: String) {
+        val classKey = "$pkg:${cbClass.name}"
+        if (!hookedPreviewCallbacks.add(classKey)) return
+
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                cbClass,
+                "onPreviewFrame",
+                ByteArray::class.java,
+                Camera::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val state = readHookState()
+                        val data = param.args[0] as? ByteArray ?: return
+                        val cam = param.args[1] as? Camera ?: return
+
+                        if (isHardBlockActive(state, pkg)) {
+                            fillBlackNv21(data)
+                            return
+                        }
+                        if (!isObsReplaceActive(state, pkg)) return
+
+                        val size = runCatching { cam.parameters.previewSize }.getOrNull() ?: return
+                        val w = size.width
+                        val h = size.height
+                        if (w <= 0 || h <= 0 || data.size < w * h * 3 / 2) return
+
+                        val nv21 = getOrBuildNv21Frame(w, h, state) ?: return
+                        System.arraycopy(nv21, 0, data, 0, minOf(data.size, nv21.size))
+                    }
+                }
+            )
+        }
+    }
+
+    private fun fillBlackNv21(data: ByteArray) {
+        val yLen = (data.size * 2) / 3
+        for (i in 0 until minOf(yLen, data.size)) data[i] = 16
+        for (i in yLen until data.size) data[i] = 128.toByte()
+    }
+
+    @Synchronized
+    private fun getOrBuildNv21Frame(w: Int, h: Int, state: HookState): ByteArray? {
+        val now = System.currentTimeMillis()
+        val key = "${w}x${h}_${state.mediaType}_${state.mirrorFeed}_${state.mediaPath}"
+        val refreshMs = if (state.mediaType == "VIDEO") 120L else 1500L
+        val existing = cachedNv21Data
+        if (existing != null && cachedNv21Key == key && (now - cachedNv21AtMs) < refreshMs) {
+            return existing
+        }
+
+        val appContext = getAppContext() ?: return existing
+        val srcBitmap = if (state.mediaType == "VIDEO") {
+            loadVideoFrameBitmap(appContext, state, (now % 10_000L) * 1000L)
+        } else {
+            loadPhotoBitmap(appContext, state)
+        } ?: return existing
+
+        val scaled = createCroppedScaledBitmap(srcBitmap, w, h, state.mirrorFeed)
+        srcBitmap.recycle()
+        val nv21 = bitmapToNv21(scaled, w, h)
+        scaled.recycle()
+
+        cachedNv21Key = key
+        cachedNv21Data = nv21
+        cachedNv21AtMs = now
+        return nv21
+    }
+
+    private fun loadVideoFrameBitmap(appContext: Context, state: HookState, timeUs: Long): Bitmap? {
+        return runCatching {
+            val retriever = MediaMetadataRetriever()
+            runCatching { retriever.setDataSource(appContext, MEDIA_URI) }
+                .onFailure {
+                    if (state.mediaPath.isNotBlank()) retriever.setDataSource(state.mediaPath)
+                }
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.coerceAtLeast(1L) ?: 3000L
+            val targetUs = ((timeUs / 1000L) % durationMs) * 1000L
+            val frame = retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0)
+            retriever.release()
+            frame
+        }.getOrNull()
+    }
+
+    private fun bitmapToNv21(bitmap: Bitmap, w: Int, h: Int): ByteArray {
+        val argb = IntArray(w * h)
+        bitmap.getPixels(argb, 0, w, 0, 0, w, h)
+        val nv21 = ByteArray(w * h * 3 / 2)
+        var yIndex = 0
+        var uvIndex = w * h
+        for (j in 0 until h) {
+            for (i in 0 until w) {
+                val c = argb[j * w + i]
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+                val y = ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16
+                nv21[yIndex++] = y.coerceIn(0, 255).toByte()
+                if ((j and 1) == 0 && (i and 1) == 0 && uvIndex + 1 < nv21.size) {
+                    val u = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
+                    val v = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
+                    nv21[uvIndex++] = v.coerceIn(0, 255).toByte()
+                    nv21[uvIndex++] = u.coerceIn(0, 255).toByte()
+                }
+            }
+        }
+        return nv21
     }
 
     private fun loadPhotoBitmap(appContext: Context, state: HookState): Bitmap? {
