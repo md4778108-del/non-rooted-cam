@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="xposed_scope">
+        <item>net.sourceforge.opencamera</item>
+        <item>com.whatsapp</item>
+        <item>com.instagram.android</item>
+        <item>us.zoom.videomeetings</item>
+        <item>com.google.android.apps.meetings</item>
+        <item>com.snapchat.android</item>
+        <item>com.zhiliaoapp.musically</item>
+        <item>com.android.camera</item>
+        <item>com.android.camera2</item>
+    </string-array>
+</resources>

@@ -1,0 +1,2 @@
+-keep class com.virtualcam.app.CameraHookEntry { *; }
+-keep class com.virtualcam.app.VirtualCamController { *; }
