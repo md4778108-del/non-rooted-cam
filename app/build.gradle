@@ -1,3 +1,8 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
 [
     "src/main/java/com/virtualcam/app/CameraHookEntry.kt",
     "src/main/java/com/virtualcam/app/VirtualCamProvider.kt",
@@ -8,11 +13,6 @@
     if (legacyFile.exists()) {
         legacyFile.delete()
     }
-}
-
-plugins {
-    id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
 }
 
 android {
