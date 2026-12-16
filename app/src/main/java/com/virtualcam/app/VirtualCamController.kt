@@ -27,6 +27,7 @@ class VirtualCamController(private val context: Context) {
     companion object {
         private const val PREFS_NAME = "virtualcam_prefs"
         private const val KEY_VIRTUAL_ON = "virtualcam_on"
+        private const val KEY_KILL_REAL_CAM = "kill_real_cam"
         private const val KEY_MEDIA_URI = "custom_media_uri"
         private const val KEY_MEDIA_TYPE = "custom_media_type"
         private const val KEY_MIRROR_FEED = "mirror_feed"
@@ -42,6 +43,12 @@ class VirtualCamController(private val context: Context) {
 
     fun setVirtualCamOn(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_VIRTUAL_ON, enabled).apply()
+    }
+
+    fun isKillRealCamEnabled(): Boolean = prefs.getBoolean(KEY_KILL_REAL_CAM, true)
+
+    fun setKillRealCamEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_KILL_REAL_CAM, enabled).apply()
     }
 
     suspend fun saveCustomMedia(uri: Uri, type: FeedMediaType): Boolean = withContext(Dispatchers.IO) {

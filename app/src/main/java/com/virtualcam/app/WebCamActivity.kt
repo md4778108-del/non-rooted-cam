@@ -53,6 +53,7 @@ class WebCamActivity : AppCompatActivity() {
         lifecycleScope.launch {
             controller.saveCustomMedia(uri, type)
             controller.setVirtualCamOn(true)
+            syncCameraLock(controller.isKillRealCamEnabled())
             updateModeCaption()
             binding.webView.reload()
         }
@@ -65,6 +66,11 @@ class WebCamActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         controller = VirtualCamController(this)
+        if ((!controller.isVirtualCamOn() || controller.getCustomMediaType() == FeedMediaType.NONE) &&
+            CameraLockService.isRunning
+        ) {
+            startService(Intent(this, CameraLockService::class.java).apply { action = CameraLockService.ACTION_STOP })
+        }
         updateModeCaption()
 
         binding.webView.settings.apply {
@@ -148,6 +154,9 @@ class WebCamActivity : AppCompatActivity() {
 
         binding.btnModeReal.setOnClickListener {
             controller.clearCustomMedia()
+            if (CameraLockService.isRunning) {
+                startService(Intent(this, CameraLockService::class.java).apply { action = CameraLockService.ACTION_STOP })
+            }
             updateModeCaption()
             binding.webView.reload()
         }
@@ -161,14 +170,44 @@ class WebCamActivity : AppCompatActivity() {
         }
 
         binding.btnWebTurnOn.setOnClickListener {
-            controller.setVirtualCamOn(!controller.isVirtualCamOn())
+            val nextOn = !controller.isVirtualCamOn()
+            controller.setVirtualCamOn(nextOn)
+            val shouldLock = nextOn && controller.isKillRealCamEnabled() && controller.getCustomMediaType() != FeedMediaType.NONE
+            syncCameraLock(shouldLock)
             updateModeCaption()
             binding.webView.reload()
+        }
+
+        binding.btnQuickWebcamTest.setOnClickListener {
+            binding.webView.loadUrl("https://webcamtests.com/")
+        }
+        binding.btnQuickMeet.setOnClickListener {
+            binding.webView.loadUrl("https://meet.google.com/")
+        }
+        binding.btnQuickDiscord.setOnClickListener {
+            binding.webView.loadUrl("https://discord.com/app")
+        }
+        binding.btnQuickZoom.setOnClickListener {
+            binding.webView.loadUrl("https://app.zoom.us/wc")
         }
 
         val initialUrl = "https://webcamtests.com/"
         binding.etUrl.setText(initialUrl)
         binding.webView.loadUrl(initialUrl)
+    }
+
+    private fun syncCameraLock(shouldLock: Boolean) {
+        if (shouldLock) {
+            val hasCam = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasCam) {
+                startForegroundService(Intent(this, CameraLockService::class.java))
+            }
+        } else if (CameraLockService.isRunning) {
+            startService(Intent(this, CameraLockService::class.java).apply { action = CameraLockService.ACTION_STOP })
+        }
     }
 
     private fun updateModeCaption() {

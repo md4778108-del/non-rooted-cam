@@ -1,3 +1,15 @@
+[
+    "src/main/java/com/virtualcam/app/CameraHookEntry.kt",
+    "src/main/java/com/virtualcam/app/VirtualCamProvider.kt",
+    "src/main/assets/xposed_init",
+    "src/main/res/values/arrays.xml"
+].each { legacyPath ->
+    def legacyFile = file(legacyPath)
+    if (legacyFile.exists()) {
+        legacyFile.delete()
+    }
+}
+
 plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'

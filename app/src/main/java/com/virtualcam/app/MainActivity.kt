@@ -80,6 +80,7 @@ class MainActivity : AppCompatActivity() {
             closeRealCamera()
             controller.saveCustomMedia(uri, mediaType)
             controller.setVirtualCamOn(true)
+            startOrStopCameraLock(controller.isKillRealCamEnabled())
             renderLivePreview(uri, mediaType)
             refreshTurnOnButton()
             if (FloatingCameraService.isRunning) {
@@ -116,10 +117,11 @@ class MainActivity : AppCompatActivity() {
         if (isOn) {
             binding.btnTurnOn.text = "Turn Off"
             binding.btnTurnOn.setBackgroundColor(Color.parseColor("#DC2626"))
+            val lockTxt = if (CameraLockService.isRunning) " · Real Cam Killed" else ""
             binding.tvVirtualStatus.text = when (mediaType) {
-                FeedMediaType.PHOTO -> "VirtualCam ON · Photo Feed 1472×3264 @ 60 FPS"
-                FeedMediaType.VIDEO -> "VirtualCam ON · Video Loop 1472×3264 @ 60 FPS"
-                FeedMediaType.NONE -> "VirtualCam ON · Real Camera 1472×3264 @ 60 FPS"
+                FeedMediaType.PHOTO -> "VirtualCam ON · Photo 1472×3264 @ 60 FPS$lockTxt"
+                FeedMediaType.VIDEO -> "VirtualCam ON · Video 1472×3264 @ 60 FPS$lockTxt"
+                FeedMediaType.NONE -> "VirtualCam ON · Real Camera 1472×3264 @ 60 FPS$lockTxt"
             }
             binding.tvVirtualStatus.setTextColor(Color.parseColor("#16A34A"))
         } else {
@@ -130,10 +132,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun startOrStopCameraLock(shouldLock: Boolean) {
+        if (shouldLock) {
+            val hasCam = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasCam) {
+                closeRealCamera()
+                startForegroundService(Intent(this, CameraLockService::class.java))
+            }
+        } else if (CameraLockService.isRunning) {
+            startService(
+                Intent(this, CameraLockService::class.java).apply {
+                    action = CameraLockService.ACTION_STOP
+                }
+            )
+        }
+    }
+
     private fun setupRealCameraTextureListener() {
         binding.tvRealCameraPreview.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                if (controller.getCustomMediaType() == FeedMediaType.NONE) {
+                if (controller.getCustomMediaType() == FeedMediaType.NONE && !CameraLockService.isRunning) {
                     openRealCameraIfReady()
                 }
             }
@@ -349,6 +370,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupControls() {
         binding.btnUseRealCam.setOnClickListener {
             controller.clearCustomMedia()
+            startOrStopCameraLock(false)
             showRealCameraMode()
             refreshTurnOnButton()
             Toast.makeText(this, "Real Camera Active", Toast.LENGTH_SHORT).show()
@@ -356,7 +378,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnFlipCamera.setOnClickListener {
             useFrontCamera = !useFrontCamera
-            if (controller.getCustomMediaType() == FeedMediaType.NONE) {
+            if (controller.getCustomMediaType() == FeedMediaType.NONE && !CameraLockService.isRunning) {
                 openRealCameraIfReady()
             }
         }
@@ -376,19 +398,27 @@ class MainActivity : AppCompatActivity() {
         binding.btnTurnOn.setOnClickListener {
             val nextOn = !controller.isVirtualCamOn()
             controller.setVirtualCamOn(nextOn)
-            refreshTurnOnButton()
 
             if (nextOn) {
+                val shouldKillReal = controller.isKillRealCamEnabled() &&
+                    controller.getCustomMediaType() != FeedMediaType.NONE
+                startOrStopCameraLock(shouldKillReal)
                 if (controller.getCustomMediaType() != FeedMediaType.NONE && Settings.canDrawOverlays(this)) {
                     startForegroundService(Intent(this, FloatingCameraService::class.java))
                     binding.btnFloatOverlay.text = "Stop Float"
                 }
+                refreshTurnOnButton()
                 Toast.makeText(
                     this,
-                    "VirtualCam Turned ON (1472×3264 @ 60 FPS)",
+                    if (shouldKillReal) {
+                        "VirtualCam ON · Real Camera Killed (1472×3264 @ 60 FPS)"
+                    } else {
+                        "VirtualCam ON (1472×3264 @ 60 FPS)"
+                    },
                     Toast.LENGTH_SHORT
                 ).show()
             } else {
+                startOrStopCameraLock(false)
                 if (FloatingCameraService.isRunning) {
                     startService(
                         Intent(this, FloatingCameraService::class.java).apply {
@@ -397,6 +427,10 @@ class MainActivity : AppCompatActivity() {
                     )
                     binding.btnFloatOverlay.text = "Float"
                 }
+                if (controller.getCustomMediaType() == FeedMediaType.NONE) {
+                    openRealCameraIfReady()
+                }
+                refreshTurnOnButton()
                 Toast.makeText(this, "VirtualCam Turned OFF", Toast.LENGTH_SHORT).show()
             }
         }
@@ -413,6 +447,15 @@ class MainActivity : AppCompatActivity() {
             binding.tvRealCameraPreview.scaleX = scaleX
             binding.ivPhotoPreview.scaleX = scaleX
             binding.playerViewPreview.scaleX = scaleX
+        }
+
+        binding.switchKillRealCam.isChecked = controller.isKillRealCamEnabled()
+        binding.switchKillRealCam.setOnCheckedChangeListener { _, isChecked ->
+            controller.setKillRealCamEnabled(isChecked)
+            if (controller.isVirtualCamOn() && controller.getCustomMediaType() != FeedMediaType.NONE) {
+                startOrStopCameraLock(isChecked)
+                refreshTurnOnButton()
+            }
         }
 
         binding.btnFloatOverlay.setOnClickListener {
